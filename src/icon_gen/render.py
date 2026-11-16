@@ -1,10 +1,11 @@
 """Two picture backends with one interface: `render(prompt, negative, seed) -> png bytes`.
 
-**Local** — a stable-diffusion.cpp server kept loaded for a whole batch.
+**Local** — FLUX.2 [klein] 4B, the Cloudflare backend's model, on a stable-diffusion.cpp
+server kept loaded for a whole batch.
 
 Loading the weights once and posting each image to its A1111-compatible
 `/sdapi/v1/txt2img` endpoint avoids re-reading several GB per icon. Decoding goes
-through TAESD/TAEF1, the tiny autoencoders: the full VAE decode was 100+ s of every
+through TAEF2, the tiny autoencoder: the full VAE decode was 100+ s of every
 image on this CPU, and the detail it adds is lost at icon size anyway.
 
 Runs at nice 19 — the machine is shared with other builds.
@@ -50,28 +51,19 @@ class Model:
 
 
 MODELS = {
-    # Distilled to 4 steps and trained without CFG.
-    "flux": Model(
+    # FLUX.2 [klein] 4B, the model the Cloudflare backend runs, so both backends paint
+    # the same pictures in the same style. Distilled to 4 steps, without CFG.
+    "klein": Model(
         files=(
-            "--diffusion-model", str(WEIGHTS / "flux" / "flux1-schnell-Q4_0.gguf"),
-            "--t5xxl", str(WEIGHTS / "flux" / "t5-v1_1-xxl-encoder-Q4_K_M.gguf"),
-            "--clip_l", str(WEIGHTS / "flux" / "clip_l.safetensors"),
-            "--vae", str(WEIGHTS / "flux" / "ae.safetensors"),
-            "--taesd", str(WEIGHTS / "flux" / "taef1.safetensors"),
+            "--diffusion-model", str(WEIGHTS / "flux2" / "flux-2-klein-4b-Q4_0.gguf"),
+            "--llm", str(WEIGHTS / "flux2" / "Qwen3-4B-Q4_K_M.gguf"),
+            "--vae", str(WEIGHTS / "flux2" / "flux2-vae.safetensors"),
+            "--taesd", str(WEIGHTS / "flux2" / "taef2.safetensors"),
         ),
         steps=4,
         sampler="euler",
         # Runs for hours in the background beside other work; one thread keeps it out of the way.
         threads=1,
-    ),
-    # Adversarially distilled for a single step, also without CFG.
-    "turbo": Model(
-        files=(
-            "--model", str(WEIGHTS / "sd_turbo" / "sd_turbo.safetensors"),
-            "--taesd", str(WEIGHTS / "sd_turbo" / "taesd.safetensors"),
-        ),
-        steps=1,
-        sampler="euler_a",
     ),
 }
 
@@ -83,7 +75,7 @@ def free_port() -> int:
 
 
 class Renderer:
-    """`with Renderer("turbo") as r: png_bytes = r.render(prompt, negative, seed)`."""
+    """`with Renderer("klein") as r: png_bytes = r.render(prompt, negative, seed)`."""
 
     def __init__(self, model: str, size: int = 512, port: int | None = None, log: Path | None = None):
         self.model = MODELS[model]
@@ -157,9 +149,9 @@ class CloudflareRenderer:
     """FLUX.2 [klein] 4B on Workers AI.
 
     The 4B klein, not the 9B or FLUX.2 [dev]: it is the one of the three under Apache
-    2.0, so its pictures are safe to ship. It follows a prompt more closely than
-    FLUX.1 [schnell] (hands and anatomy above all), honours a seed, and costs fewer
-    neurons per picture. It takes no negative prompt, which is ignored.
+    2.0, so its pictures are safe to ship. It follows a prompt closely (hands and
+    anatomy above all), honours a seed, and costs few neurons per picture. It takes no
+    negative prompt, which is ignored.
     """
 
     MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
@@ -218,11 +210,16 @@ class CloudflareRenderer:
                 break
             except urllib.error.HTTPError as error:
                 detail = error.read().decode(errors="replace")
-                # The free allowance resets daily at 00:00 UTC; anything else that is
+                # The free allowance resets once a day, though not at 00:00 UTC; anything else that is
                 # 429 is a short-lived rate limit worth waiting out.
                 if error.code == 429 and ("neuron" in detail.lower() or "allocation" in detail.lower()):
                     raise QuotaExhausted(detail[:300]) from error
-                if error.code == 400 and '"code":8007' in detail.replace(" ", ""):
+                # 8007 refuses the prompt, 3030 the picture it painted. Either is one
+                # picture's problem, never the run's: an unhandled 3030 ended the whole
+                # pass, and with a fixed seed the same picture is flagged every day, so
+                # every record after it in the list was never reached.
+                compact = detail.replace(" ", "")
+                if error.code == 400 and ('"code":8007' in compact or '"code":3030' in compact):
                     # The filter is not deterministic: the same prompt it refuses once
                     # usually passes on a retry, so only a repeated refusal skips it.
                     refusals += 1

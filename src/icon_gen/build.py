@@ -47,7 +47,7 @@ import portraits
 import prompts
 from compose import PALETTE, compose, compose_portrait
 from paths import OUTPUT, REPO
-from render import CloudflareRenderer, PromptRefused, QuotaExhausted, Renderer
+from render import MODELS, CloudflareRenderer, PromptRefused, QuotaExhausted, Renderer
 from unique import collisions, fingerprint
 
 HERE = Path(__file__).resolve().parent
@@ -58,6 +58,7 @@ HERE = Path(__file__).resolve().parent
 # Conditions state their side in palette.toml; they have no mechanics to read it from.
 PALETTE_SIDES: dict[str, list[str]] = PALETTE.get("condition_side", {})
 CONCEPT_FILES = {"abilities": "concepts.json", "conditions": "concepts_conditions.json", "effects": "concepts_effects.json",
+                 "items": "concepts_items.json",
                  "players": portraits.CONCEPT_FILE.name, "npcs": portraits.CONCEPT_FILE.name,
                  "monsters": portraits.MONSTER_CONCEPT_FILE.name}
 # Record sets that are portraits rather than icons: assembled subjects, their own style,
@@ -97,9 +98,11 @@ RENDERERS: dict[tuple[str, str], Renderer | CloudflareRenderer] = {}
 
 
 def load_records(kind: str, repo: Path) -> dict[str, ability_data.Ability]:
-    """The records one set renders: abilities, conditions, buff/debuff effects, or portraits."""
+    """The records one set renders: abilities, conditions, buff/debuff effects, items, or portraits."""
     if kind == "abilities":
         return ability_data.load(repo)
+    if kind == "items":
+        return ability_data.load_items(repo, ability_data.load(repo))
     if kind == "players":
         return portraits.load_players(repo)
     if kind == "npcs":
@@ -526,9 +529,9 @@ def sample(all_abilities: dict[str, ability_data.Ability], count: int) -> list[s
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo", type=Path, default=REPO)
-    parser.add_argument("--model", choices=("turbo", "flux"), default="turbo", help="local backend's model")
+    parser.add_argument("--model", choices=tuple(MODELS), default="klein", help="local backend's model")
     parser.add_argument("--records", choices=tuple(CONCEPT_FILES), default="abilities",
-                        help="what to make icons for: abilities, conditions, buff/debuff effects, "
+                        help="what to make icons for: abilities, conditions, buff/debuff effects, items, "
                              "or player / NPC / monster portraits")
     parser.add_argument("--set", help="output set (default: main for abilities, else the records name)")
     parser.add_argument("--reverse", action="store_true",
@@ -617,7 +620,7 @@ def main() -> None:
         except QuotaExhausted as spent:
             # Everything rendered so far is cached; re-running the same command resumes.
             print(f"Daily allowance used up after {max(done - 1, 0)} new picture(s): {spent}", flush=True)
-            print("Re-run the same command after 00:00 UTC to continue.", flush=True)
+            print("Re-run the same command once the daily allowance resets to continue.", flush=True)
             targets = targets[:max(done - 1, 0)]
             args.max_rerolls = 0  # re-rolls would need the allowance that just ran out
 

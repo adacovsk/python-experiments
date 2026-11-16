@@ -1,6 +1,6 @@
 """Serve every icon set live on one page: `pixi run icons-gallery`, then open the URL.
 
-Abilities (grouped by type), conditions, buff/debuff effects and player / NPC /
+Abilities (grouped by type), conditions, buff/debuff effects, items and player / NPC /
 monster portraits, read fresh from disk
 on every poll, so icons appear as running builds finish them. Clicking an icon flags
 it for regeneration (POST /queue with its set); a build repaints flagged icons first
@@ -45,6 +45,8 @@ SETS = (
     ("main", "abilities", None),
     ("conditions", "conditions", "Conditions"),
     ("effects", "effects", "Buffs & debuffs"),
+    # Items group by kind: Weapon, Elixir, Scroll...
+    ("items", "items", None),
     # Portraits group by ancestry (players), role (NPCs) or environment (monsters), the
     # kind their records carry.
     ("players", "players", None),

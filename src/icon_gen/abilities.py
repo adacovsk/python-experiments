@@ -43,6 +43,9 @@ class Ability:
     # The concept parts a portrait's subject is assembled from, as (part, key) pairs
     # (`("ancestry", "dwarf")`), so the gallery can edit the lines it is built from.
     parts: tuple[tuple[str, str], ...] = ()
+    # An item's grade on the one ladder every graded family climbs (`GRADES`), 1 for the
+    # lowest; 0 for an item that comes in one grade only.
+    grade: int = 0
 
     @property
     def tradition(self) -> str | None:
@@ -70,15 +73,22 @@ class Ability:
         """
         if self.subject:
             return self.subject
-        first = re.split(r"(?<=[.;:])\s", self.description.strip(), maxsplit=1)[0]
         # The clause before the first comma is the image; what follows is usually the
         # rules ("dealing 6d6 fire damage with a basic Reflex save").
-        first = first.split(",", 1)[0]
-        first = re.sub(r"\b\d+d\d+\b", "", first)  # dice
-        first = re.sub(r"\b(?:within|up to|of)?\s*\d+[- ](?:foot|feet|ft)\b", "", first)  # distances
-        first = re.sub(r"[+\-]?\d+", "", first)
-        first = re.sub(r"\s{2,}", " ", first).strip(" .,;:")
+        first = drawable(first_sentence(self.description).split(",", 1)[0])
         return f"{self.name}: {first[:140]}" if first else self.name
+
+
+def first_sentence(text: str) -> str:
+    return re.split(r"(?<=[.;:])\s", text.strip(), maxsplit=1)[0]
+
+
+def drawable(text: str) -> str:
+    """`text` without its numbers: an image model renders digits as stray glyphs."""
+    text = re.sub(r"\b\d+d\d+\b", "", text)  # dice
+    text = re.sub(r"\b(?:within|up to|of)?\s*\d+[- ](?:foot|feet|ft)\b", "", text)  # distances
+    text = re.sub(r"[+\-]?\d+", "", text)
+    return re.sub(r"\s{2,}", " ", text).strip(" .,;:")
 
 
 def _activation(value: object) -> str:
@@ -177,3 +187,127 @@ def load_effects(repo: Path, conditions: set[str]) -> dict[str, Ability]:
         )
         for (key, kind), names in sorted(used.items())
     }
+
+
+# The game's item data, one file per family under `assets/data/en/<category>/`, each
+# `{"<category>": {key: record}}`: what each category is called on the review page,
+# and the object it is, so a record named only "Antiplague" is still painted as a vial.
+ITEM_CATEGORIES = {
+    "weapons": ("Weapon", "a weapon"),
+    "armor": ("Armor", "a suit of armor"),
+    "potions": ("Potion", "a magic potion in a glass bottle"),
+    "elixirs": ("Elixir", "an alchemical elixir in a stoppered vial"),
+    "bombs": ("Bomb", "an alchemical bomb, a sealed flask to be thrown"),
+    "poisons": ("Poison", "a small vial of poison"),
+    "talismans": ("Talisman", "a small talisman"),
+    "worn_items": ("Worn", "a worn magic item"),
+    "misc_items": ("Gear", "a piece of adventuring gear"),
+    "scrolls": ("Scroll", "a rolled spell scroll"),
+    "wands": ("Wand", "a magic wand"),
+}
+# One spell's scroll is the same object as any other's: they share one picture, told
+# apart by the palette their spell takes.
+SPELL_CARRIERS = {"scrolls": "scroll", "wands": "wand"}
+# A wand is cut for its spell's tradition, so each tradition has its own picture.
+WAND_SUBJECTS = {
+    "arcane": "a slender wand of dark polished wood capped with a cut crystal, fine runes etched along its length",
+    "divine": "a short wand of pale ivory banded in gold, a small radiant sunburst at its tip",
+    "occult": "a crooked wand of blackened bone wound with thread, a single carved eye at its tip",
+    "primal": "a gnarled wand of living branch, sprouting leaves and a seed pod at its tip",
+}
+# The words a graded item's name and key carry ("Antidote (Greater)", `major_acid_flask`),
+# lowest first. Every grade is one picture, so the whole family shares it; the grade is
+# drawn as a badge instead, since the words alone do not say which outranks which.
+# The two top words never meet in one family, so they share the top rung.
+GRADES = {"minor": 1, "lesser": 2, "moderate": 3, "greater": 4, "major": 5, "supreme": 6, "true": 6}
+# A graded family's member with no grade word is its standard item, between lesser and
+# greater (`minstrels_sash` beside `greater_minstrels_sash`).
+STANDARD_GRADE = GRADES["moderate"]
+
+
+def _grade_words(text: str) -> list[int]:
+    return [GRADES[w.lower()] for w in re.split(r"[\s_()]+", text) if w.lower() in GRADES]
+
+
+def _ungraded(text: str, separator: str) -> str:
+    words = [w for w in re.split(r"[\s_]+", re.sub(r"\s*\([^)]*\)", "", text)) if w.lower() not in GRADES]
+    return separator.join(words) or text
+
+
+def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
+    """Every item record in the categories `ITEM_CATEGORIES` names.
+
+    Each record names a shared picture: its family (the key without its grade), or
+    `scroll` / `wand` for a spell carrier. Every member of a family is painted from one
+    subject, the family's own, so the cached picture is not repainted per grade. The
+    palette is read off the record where it says something (a weapon's or bomb's damage
+    type, a Healing trait) and off the carried spell for a scroll or wand.
+    """
+    found: dict[str, tuple[str, dict]] = {}
+    for category in ITEM_CATEGORIES:
+        for path in sorted((repo / "assets" / "data" / "en" / category).rglob(f"*.{category}.json")):
+            records = json.loads(path.read_text()).get(category)
+            for key, record in (records or {}).items():
+                found[key] = (category, record)
+
+    def family_of(key: str, category: str, record: dict) -> str:
+        if category == "wands":
+            spell = spells.get(record.get("spell_key", ""))
+            return f"wand_{spell.tradition}" if spell and spell.tradition in WAND_SUBJECTS else "wand"
+        return SPELL_CARRIERS.get(category) or _ungraded(key, "_")
+
+    members: dict[str, int] = {}
+    for key, (category, record) in found.items():
+        if category not in SPELL_CARRIERS:
+            family = family_of(key, category, record)
+            members[family] = members.get(family, 0) + 1
+
+    # A family's subject comes from its ungraded member, else its first key.
+    families: dict[str, str] = {}
+    for key in sorted(found):
+        category, record = found[key]
+        family = family_of(key, category, record)
+        if family not in families or key == family:
+            kind, noun = ITEM_CATEGORIES[category]
+            if family.startswith("wand_"):
+                families[family] = WAND_SUBJECTS[family.removeprefix("wand_")]
+                continue
+            if category in SPELL_CARRIERS:
+                families[family] = noun
+                continue
+            name = drawable(_ungraded(record.get("name") or key.replace("_", " ").title(), " "))
+            noun = "a shield" if record.get("category") == "Shield" else record.get("item_type", "").lower() or noun
+            # An item's description is all picture ("a long spear with a wide, flat head"),
+            # so the whole first sentence is kept, not only its first clause.
+            text = drawable(first_sentence(record.get("description", "")))
+            families[family] = f"{name}, {noun}: {text[:160]}" if text else f"{name}, {noun}"
+
+    items: dict[str, Ability] = {}
+    for key, (category, record) in sorted(found.items()):
+        kind = ITEM_CATEGORIES[category][0]
+        if record.get("category") == "Shield":
+            kind = "Shield"
+        traits = tuple(t.lower() for t in record.get("traits", []))
+        spell = spells.get(record.get("spell_key", ""))
+        damage = record.get("damage_type")
+        family = family_of(key, category, record)
+        # The name's grade word, else the key's; none at all in a family of several is
+        # its standard grade.
+        words = _grade_words(record.get("name", "")) or _grade_words(key)
+        grade = max(words) if words else STANDARD_GRADE if members.get(family, 0) > 1 else 0
+        items[key] = Ability(
+            key=key,
+            name=record.get("name") or key.replace("_", " ").title(),
+            description=record.get("description", "") or (f"Carries {spell.name}" if spell else ""),
+            kind=kind,
+            traits=spell.traits if spell else traits,
+            mechanics=spell.mechanics if spell else (),
+            damage_type=spell.damage_type if spell else damage.lower() if isinstance(damage, str) else None,
+            actions="passive",
+            area=None,
+            stated_side=None if spell else "healing" if "healing" in traits else None,
+            picture=family,
+            subject=families[family],
+            grade=grade,
+        )
+    return items

@@ -34,14 +34,16 @@ STYLE_FILE = HERE / "styles.json"
 # - Monsters: "portrait", "upper body" and gold "on clothing" describe a dressed bust,
 #   so every boar and shark came out robed. The monster line names only a body in its
 #   natural hide and never clothing, which at these settings would draw it.
-STYLE_KEYS = ("icons", "portraits", "monsters")
+STYLE_KEYS = ("icons", "items", "portraits", "monsters")
 # Only read with CFG above 1; at the distilled models' settings it is inert, which is
 # why the composer fades picture edges rather than relying on it.
 NEGATIVE = "text, letters, numbers, words, border, frame, photo, multiple objects, clutter, watermark"
 
 
 def style_key(records: str, portrait: bool) -> str:
-    return "monsters" if records == "monsters" else "portraits" if portrait else "icons"
+    if records in ("monsters", "items"):
+        return records
+    return "portraits" if portrait else "icons"
 
 
 def styles() -> dict[str, str]:

@@ -8,8 +8,8 @@ Layers, back to front:
 - **colour coding** — the palette that applies (damage type, else harm/heal/help,
   else tradition, else ability type): the picture is gradient-mapped onto its ramp,
   and the frame's inner rim takes its middle colour;
-- **badges** — action cost pips top-left, area shape mark bottom-right, drawn as
-  vectors so they are crisp at any export size.
+- **badges** — action cost pips top-left, area shape mark or an item's grade meter
+  bottom-right, drawn as vectors so they are crisp at any export size.
 
 Composed at 4x the export size and downscaled once, for clean antialiasing.
 """
@@ -134,6 +134,22 @@ def _backdrop(rgb: np.ndarray) -> tuple[np.ndarray, int]:
     return band(0), 0
 
 
+def _square(image: Image.Image) -> Image.Image:
+    """`image` centred on a square of its own corner colour.
+
+    A render is always square, but a picture edited by hand is whatever the editor
+    saved, a crop included, and every step below reads it as an n x n grid."""
+    if image.width == image.height:
+        return image
+    side = max(image.size)
+    corners = [image.getpixel(xy) for xy in ((0, 0), (image.width - 1, 0), (0, image.height - 1),
+                                             (image.width - 1, image.height - 1))]
+    backdrop = tuple(int(np.median([c[i] for c in corners])) for i in range(3))
+    canvas = Image.new("RGB", (side, side), backdrop)
+    canvas.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+    return canvas
+
+
 def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float) -> Image.Image:
     """The render's subject, cut from its background, recoloured onto its palette's
     ramp, cropped to its own extent, scaled to fill `box`, with a dark outline.
@@ -146,7 +162,7 @@ def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float
     fill behind them is just as dark.
     """
     with Image.open(io.BytesIO(render_png)) as image:
-        rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+        rgb = np.asarray(_square(image.convert("RGB")), dtype=np.float32)
     n = rgb.shape[0]
     background, inset = _backdrop(rgb)
     difference = np.abs(rgb - background).max(axis=2) / 255.0
@@ -229,6 +245,9 @@ def draw_badges(canvas: Image.Image, ability: Ability) -> None:
         draw.polygon([(x0 - r, y0 - r), (x0 + r, y0 - r), (x0, y0)], fill=BADGE)
         draw.polygon([(x0 - r, y0 + r), (x0 + r, y0 + r), (x0, y0)], fill=BADGE)
 
+    if ability.grade:
+        draw_grade(draw, size, ability.grade, plate)
+
     if ability.area == "Burst" or ability.area == "Ring":
         draw.ellipse((ax - r, ay - r, ax + r, ay + r), outline=BADGE, width=w * 2)
         if ability.area == "Burst":
@@ -237,6 +256,30 @@ def draw_badges(canvas: Image.Image, ability: Ability) -> None:
         draw.pieslice((ax - r * 1.6, ay - r * 1.6, ax + r * 1.6, ay + r * 1.6), 200, 250, fill=BADGE)
     elif ability.area == "Line":
         draw.line((ax - r * 1.2, ay + r * 1.2, ax + r * 1.2, ay - r * 1.2), fill=BADGE, width=w * 3)
+
+
+# The rungs of the grade ladder: abilities.GRADES' highest value.
+GRADE_RUNGS = 6
+
+
+def draw_grade(draw: ImageDraw.ImageDraw, size: int, grade: int, plate: tuple[int, ...]) -> None:
+    """An item's grade as a rising bar meter in the bottom-right corner, lit up to its
+    rung: a signal-strength shape reads as "more is better" without knowing whether
+    greater outranks major. Every family climbs the same ladder, so a lesser item lights
+    the same two bars in any family."""
+    bar, gap = size * 0.036, size * 0.014
+    tallest = size * 0.17
+    right, bottom = size * 0.88, size * 0.88
+    left = right - GRADE_RUNGS * bar - (GRADE_RUNGS - 1) * gap
+    pad = size * 0.022
+    draw.rounded_rectangle((left - pad, bottom - tallest - pad, right + pad, bottom + pad), radius=pad, fill=plate)
+    # Opaque: ImageDraw replaces pixels rather than blending, so a translucent bar
+    # would punch a hole through the icon.
+    dim = (78, 74, 68, 255)
+    for rung in range(GRADE_RUNGS):
+        x = left + rung * (bar + gap)
+        top = bottom - tallest * (rung + 2) / (GRADE_RUNGS + 1)
+        draw.rectangle((x, top, x + bar, bottom), fill=BADGE if rung < grade else dim)
 
 
 def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Image:
