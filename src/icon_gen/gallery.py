@@ -515,7 +515,7 @@ def entries(icons_dir: Path, base: Path, abilities: dict[str, Ability], concepts
             "set": set_name,
             "section": section,
             "concept": concepts.get(ability.picture or path.stem) or ability.subject or "",
-            "description": ability.description,
+            "description": ability.shown,
             "src": path.relative_to(base).as_posix(),
             # Changes when an icon is re-rolled, so the page reloads that one image.
             "mtime": mtime,

@@ -31,7 +31,12 @@ evenly-lit face, and the ancestry was the only thing left to tell them apart. Mo
 concepts_monsters.json; their records carry no description, so one without a concept
 falls back to its name, size and traits.
 
-A monster's description, what the gallery shows beside its picture, is its own facts
+A player's or NPC's description, what the gallery shows beside its picture, leads with
+what this one portrait drew from the lists (age, body, angle, light), which its name
+does not say and a reviewer needs to judge the picture, then what the game says about
+its ancestry and its class or role.
+
+A monster's description is its own facts
 (size, traits, attacks, movement) and the lore of the reference record it was built
 from. A name alone ("festrog") says nothing about what the picture should show, to a
 reviewer or to the model. The lore is read from the reference checkout at load and
@@ -40,14 +45,14 @@ the game, so it never goes into a prompt, a concept file or the game.
 """
 from __future__ import annotations
 
-import html
 import json
 import re
 import zlib
 from pathlib import Path
 
 from abilities import Ability
-from paths import REFERENCE
+from paths import REFERENCE, data_dirs, data_file
+from reference import plain
 
 HERE = Path(__file__).resolve().parent
 CONCEPT_FILE = HERE / "concepts_portraits.json"
@@ -85,15 +90,23 @@ class Variety:
     key, and picked independently per list so they do not move in lockstep."""
 
     def __init__(self) -> None:
-        self.lists: dict[str, list[str]] = _file().get("variety", {})
+        variety = _file().get("variety", {})
+        # An ancestry's own age list replaces the shared one: human adventurers are young
+        # or middle-aged, and the shared list's "old" plus the style's "gaunt and grim"
+        # painted a third of them as greybeards.
+        self.ages: dict[str, list[str]] = variety.get("age_by_ancestry", {})
+        self.lists: dict[str, list[str]] = {k: v for k, v in variety.items() if isinstance(v, list)}
 
-    def pick(self, key: str, name: str) -> str:
-        options = self.lists.get(name) or [""]
+    def pick(self, key: str, name: str, options: list[str] | None = None) -> str:
+        options = options or self.lists.get(name) or [""]
         return options[zlib.crc32(f"{key}:{name}".encode()) % len(options)]
 
-    def who(self, key: str, *words: str) -> str:
+    def age(self, key: str, ancestry: str) -> str:
+        return self.pick(key, "age", self.ages.get(ancestry))
+
+    def who(self, key: str, ancestry: str, *words: str) -> str:
         """"an old male dwarf" / "a female elf": the article agrees with the first word."""
-        phrase = " ".join(w for w in (self.pick(key, "age"), *words) if w)
+        phrase = " ".join(w for w in (self.age(key, ancestry), *words) if w)
         return f"{'an' if phrase[0] in 'aeiou' else 'a'} {phrase}"
 
     def framing(self, key: str) -> str:
@@ -101,19 +114,42 @@ class Variety:
 
 
 def _merged(repo: Path, folder: str) -> dict[str, dict]:
-    """Every record under `assets/data/en/<folder>/*/*.json`, whose top level is `{folder: {key: record}}`."""
+    """Every record under every pack's `data/en/<folder>/*.json`, whose top level is `{folder: {key: record}}`."""
     merged: dict[str, dict] = {}
-    for path in sorted((repo / "assets" / "data" / "en" / folder).glob("*/*.json")):
+    for path in sorted(p for d in data_dirs(repo) for p in (d / folder).glob("*.json")):
         merged.update(json.loads(path.read_text())[folder])
     return merged
 
 
 def _roles(repo: Path) -> dict[str, dict]:
-    return json.loads((repo / "assets" / "data" / "en" / "npcs.json").read_text())
+    return json.loads(data_file(repo, "npcs.json").read_text())
 
 
 def _look(part: dict[str, str], key: str, fallback: str) -> str:
     return part.get(key) or fallback
+
+
+def _card(vary: Variety, key: str, a_key: str, form: str | None, *about: tuple[str, str]) -> str:
+    """What the gallery shows beside a player or NPC portrait. The picks come first: a
+    card clamps its text to a few lines, and they are what its name leaves out."""
+    asked = " · ".join(x for x in (
+        vary.age(key, a_key),
+        form.removeprefix(f"{a_key}_").replace("_", " ") if form else "",
+        vary.framing(key)) if x)
+    return "\n\n".join(x for x in (
+        asked[:1].upper() + asked[1:], *(f"{name}: {text}" for name, text in about if text)) if x)
+
+
+def _role_facts(role: dict) -> str:
+    """One line of what a role's record says about who this is: an NPC role has no prose."""
+    cls = (role.get("class") or "").replace("_", " ")
+    kit = [str(item).replace("_", " ") for item in role.get("equipment", {}).values() if item]
+    return " · ".join(x for x in (
+        f"level {role['level']} {cls}".strip() if "level" in role else cls,
+        ", ".join(role.get("traits", [])),
+        role.get("primary_faction", ""),
+        f"serves {role['deity'].replace('_', ' ')}" if role.get("deity") else "",
+        f"carries {', '.join(kit)}" if kit else "") if x)
 
 
 def load_players(repo: Path) -> dict[str, Ability]:
@@ -127,7 +163,10 @@ def load_players(repo: Path) -> dict[str, Ability]:
                 extra = parts["ancestry_sex"].get(f"{a_key}_{sex}")
                 form = _form(parts, key, a_key)
                 records[key] = Ability(
-                    key=key, name=f"{ancestry['name']} {cls['name']} ({sex})", description="",
+                    key=key, name=f"{ancestry['name']} {cls['name']} ({sex})",
+                    description=_card(vary, key, a_key, form,
+                                      (ancestry["name"], ancestry.get("description", "")),
+                                      (cls["name"], cls.get("description", ""))),
                     kind=f"Players · {ancestry['name']}", traits=(), mechanics=(), damage_type=None,
                     actions="passive", area=None,
                     subject="; ".join(x for x in (
@@ -135,7 +174,7 @@ def load_players(repo: Path) -> dict[str, Ability]:
                         # ancestry, so "woman" painted every leshy as a human with a
                         # wreath. Where the adjective loses to the ancestry's own pull
                         # (beards on dwarf women), `ancestry_sex` says it outright.
-                        f"{vary.who(key, sex, ancestry['name'].lower(), cls['name'].lower())}: "
+                        f"{vary.who(key, a_key, sex, ancestry['name'].lower(), cls['name'].lower())}: "
                         f"{_look(parts['ancestry'], a_key, ancestry['name'].lower())}",
                         parts["ancestry_form"].get(form, ""),
                         extra,
@@ -159,11 +198,14 @@ def load_npcs(repo: Path) -> dict[str, Ability]:
             key = f"{r_key}_{a_key}"
             form = _form(parts, key, a_key)
             records[key] = Ability(
-                key=key, name=f"{ancestry['name']} {role['name']}", description="",
+                key=key, name=f"{ancestry['name']} {role['name']}",
+                description=_card(vary, key, a_key, form,
+                                  (role["name"], _role_facts(role)),
+                                  (ancestry["name"], ancestry.get("description", ""))),
                 kind=f"NPCs · {role['name']}", traits=(), mechanics=(), damage_type=None,
                 actions="passive", area=None,
                 subject="; ".join(x for x in (
-                    f"{vary.who(key, ancestry['name'].lower())}: "
+                    f"{vary.who(key, a_key, ancestry['name'].lower())}: "
                     f"{_look(parts['ancestry'], a_key, ancestry['name'].lower())}",
                     parts["ancestry_form"].get(form, ""),
                     _dress(parts, a_key),
@@ -178,7 +220,7 @@ def load_npcs(repo: Path) -> dict[str, Ability]:
 def _monsters(repo: Path) -> dict[str, tuple[str, dict]]:
     """Every monster record, with the environment its file is named for (`plains`)."""
     found = {}
-    for path in sorted((repo / "assets" / "data" / "en" / "monsters").rglob("*.monsters.json")):
+    for path in sorted(p for d in data_dirs(repo) for p in (d / "monsters").rglob("*.monsters.json")):
         environment = path.name.split(".", 1)[0]
         for key, record in json.loads(path.read_text()).items():
             found[key] = (environment, record)
@@ -187,15 +229,6 @@ def _monsters(repo: Path) -> dict[str, tuple[str, dict]]:
 
 def monster_concepts() -> dict[str, str]:
     return json.loads(MONSTER_CONCEPT_FILE.read_text()) if MONSTER_CONCEPT_FILE.exists() else {}
-
-
-def _plain(markup: str) -> str:
-    """Reference lore as plain paragraphs: its inline links keep only their label."""
-    text = re.sub(r"@\w+\[[^\]]*\]\{([^}]*)\}", r"\1", markup)
-    text = re.sub(r"@\w+\[[^\]]*?([^.\]]+)\]", r"\1", text)
-    text = re.sub(r"</p>|<br\s*/?>|</li>|</h\d>", "\n", text)
-    text = html.unescape(re.sub(r"<[^>]+>", "", text))
-    return "\n\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
 
 
 def _lore(repo: Path) -> dict[str, str]:
@@ -213,7 +246,7 @@ def _lore(repo: Path) -> dict[str, str]:
         if not path.is_file():
             continue
         record = json.loads(path.read_text())
-        text = _plain(record.get("system", {}).get("details", {}).get("publicNotes", ""))
+        text = plain(record.get("system", {}).get("details", {}).get("publicNotes", ""))
         renamed = re.sub(r"[^a-z0-9]+", "_", record["name"].lower()).strip("_") != key
         lore[key] = "\n\n".join(x for x in (f"In the reference: {record['name']}" if renamed else "", text) if x)
     return lore

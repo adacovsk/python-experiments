@@ -15,3 +15,17 @@ OUTPUT = Path(os.environ["ICON_GEN_OUT"])
 # Optional: without the reference checkout a monster's card shows its own facts only.
 REFERENCE = Path(os.environ["RULES_REFERENCE"]) if os.environ.get("RULES_REFERENCE") else None
 EDITOR = os.environ.get("ICON_GEN_EDITOR", "")
+
+
+def data_dirs(repo: Path) -> list[Path]:
+    """Every content pack's English data folder (`assets/packs/<pack>/data/en`), in pack
+    order: the game's records are split across packs, so a reader walks all of them."""
+    return sorted(repo.glob("assets/packs/*/data/en"))
+
+
+def data_file(repo: Path, name: str) -> Path:
+    """The one pack that carries the data file `name` (`conditions.json`)."""
+    found = [d / name for d in data_dirs(repo) if (d / name).exists()]
+    if len(found) != 1:
+        raise FileNotFoundError(f"{name}: expected in exactly one pack under {repo}/assets/packs, found {len(found)}")
+    return found[0]

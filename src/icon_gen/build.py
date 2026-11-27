@@ -565,7 +565,7 @@ def main() -> None:
     args.set = args.set or default_set(args.records)
     every = load_records(args.records, args.repo)
     if not every:
-        sys.exit(f"no {args.records} records under {args.repo}/assets/data/en")
+        sys.exit(f"no {args.records} records under {args.repo}/assets/packs/*/data/en")
     if args.only or args.reroll:
         targets = (args.only or args.reroll).split(",")
         unknown = [key for key in targets if key not in every]

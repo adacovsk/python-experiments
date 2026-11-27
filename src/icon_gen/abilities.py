@@ -1,6 +1,6 @@
 """Read every ability record from a bevy-rpg checkout, reduced to what an icon needs.
 
-The game's ability data lives in `assets/data/en/**/*.json` files whose top level is
+The game's ability data lives in `assets/packs/*/data/en/**/*.json` files whose top level is
 `{"abilities": {key: record}}`. Each record's mechanics are `{"Kind": {fields}}`
 objects (or a bare string for a field-less kind). Nothing here knows any specific
 ability: every choice is read off the record's own fields.
@@ -11,6 +11,9 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+import reference
+from paths import data_dirs, data_file
 
 TRADITIONS = ("arcane", "divine", "occult", "primal")
 
@@ -46,6 +49,14 @@ class Ability:
     # An item's grade on the one ladder every graded family climbs (`GRADES`), 1 for the
     # lowest; 0 for an item that comes in one grade only.
     grade: int = 0
+    # Shown under the description on the review page and nowhere else: text that may
+    # not reach a prompt (the reference's own wording), which the description can.
+    notes: str = ""
+
+    @property
+    def shown(self) -> str:
+        """What the review page prints beside the picture."""
+        return "\n\n".join(x for x in (self.description, self.notes) if x)
 
     @property
     def tradition(self) -> str | None:
@@ -106,9 +117,9 @@ def _mechanic(entry: object) -> tuple[str, dict]:
 
 
 def load(repo: Path) -> dict[str, Ability]:
-    """Every ability record under `repo/assets/data/en`, keyed by its data key."""
+    """Every ability record under every pack's `data/en`, keyed by its data key."""
     abilities: dict[str, Ability] = {}
-    for path in sorted((repo / "assets" / "data" / "en").rglob("*.json")):
+    for path in sorted(p for d in data_dirs(repo) for p in d.rglob("*.json")):
         try:
             data = json.loads(path.read_text())
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -135,17 +146,19 @@ def load(repo: Path) -> dict[str, Ability]:
 
 
 def load_conditions(repo: Path, sides: dict[str, list[str]]) -> dict[str, Ability]:
-    """Every condition in `repo/assets/data/en/conditions.json`, as records the same
+    """Every condition in the game's `conditions.json`, as records the same
     pipeline renders. A condition has no mechanics to read harm or help from, so its
     side comes from `sides` (palette.toml's `[condition_side]`); anything it does not
-    list is harmful, which is most of them."""
-    data = json.loads((repo / "assets" / "data" / "en" / "conditions.json").read_text())
+    list is harmful, which is most of them. The game's record is a name and a badge,
+    so what the condition does is the reference's text, as `notes`: a description would
+    become the prompt of a condition with no concept."""
+    data = json.loads(data_file(repo, "conditions.json").read_text())
     side_of = {key: side for side, keys in sides.items() for key in keys}
     return {
         key: Ability(
             key=key, name=entry.get("name", key), description="", kind="Condition",
             traits=(), mechanics=(), damage_type=None, actions="passive", area=None,
-            stated_side=side_of.get(key, "harmful"),
+            stated_side=side_of.get(key, "harmful"), notes=reference.condition(key),
         )
         for key, entry in data["indicators"].items()
     }
@@ -160,7 +173,7 @@ def load_effects(repo: Path, conditions: set[str]) -> dict[str, Ability]:
     The description lists the abilities that apply it, as context for its concept.
     """
     used: dict[tuple[str, str], list[str]] = {}
-    for path in sorted((repo / "assets" / "data" / "en").rglob("*.json")):
+    for path in sorted(p for d in data_dirs(repo) for p in d.rglob("*.json")):
         try:
             data = json.loads(path.read_text())
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -189,7 +202,7 @@ def load_effects(repo: Path, conditions: set[str]) -> dict[str, Ability]:
     }
 
 
-# The game's item data, one file per family under `assets/data/en/<category>/`, each
+# The game's item data, one file per family under a pack's `data/en/<category>/`, each
 # `{"<category>": {key: record}}`: what each category is called on the review page,
 # and the object it is, so a record named only "Antiplague" is still painted as a vial.
 ITEM_CATEGORIES = {
@@ -234,6 +247,23 @@ def _ungraded(text: str, separator: str) -> str:
     return separator.join(words) or text
 
 
+# Fields of an item record that say nothing about what it is or does.
+_NOT_FACTS = {"name", "description", "level", "traits", "value_cp", "bulk", "uses", "spell_key", "item_type"}
+
+
+def _item_facts(record: dict) -> str:
+    """One line of what an item with no description says about itself: its level and
+    traits, the effects it lists, then its own numbers."""
+    effects = [*record.get("ability_text", []),
+               *(f"{e.get('effect', '')} {e.get('formula', '')}".strip()
+                 for e in record.get("on_consume", []) if isinstance(e, dict))]
+    numbers = [f"{field.replace('_', ' ')} {value}" for field, value in record.items()
+               if field not in _NOT_FACTS and isinstance(value, (str, int, float)) and not isinstance(value, bool)]
+    return " · ".join(x for x in (
+        f"Level {record['level']}" if "level" in record else "",
+        ", ".join(record.get("traits", [])), *effects, *numbers) if x)
+
+
 def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
     """Every item record in the categories `ITEM_CATEGORIES` names.
 
@@ -245,7 +275,7 @@ def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
     """
     found: dict[str, tuple[str, dict]] = {}
     for category in ITEM_CATEGORIES:
-        for path in sorted((repo / "assets" / "data" / "en" / category).rglob(f"*.{category}.json")):
+        for path in sorted(p for d in data_dirs(repo) for p in (d / category).rglob(f"*.{category}.json")):
             records = json.loads(path.read_text()).get(category)
             for key, record in (records or {}).items():
                 found[key] = (category, record)
@@ -298,7 +328,7 @@ def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
         items[key] = Ability(
             key=key,
             name=record.get("name") or key.replace("_", " ").title(),
-            description=record.get("description", "") or (f"Carries {spell.name}" if spell else ""),
+            description=record.get("description", "") or (f"Carries {spell.name}" if spell else _item_facts(record)),
             kind=kind,
             traits=spell.traits if spell else traits,
             mechanics=spell.mechanics if spell else (),
