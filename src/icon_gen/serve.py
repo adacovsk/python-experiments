@@ -327,11 +327,20 @@ class Handler(SimpleHTTPRequestHandler):
             users = [k for k, r in self.records[set_name].items() if (r.picture or k) == part_key]
         with LOCK:
             data = json.loads(path.read_text()) if path.exists() else {}
-            lines = data if part in (None, "monster") else data.setdefault(part, {})
-            if text:
-                lines[part_key] = text
+            if part in portraits.VARIETY_PARTS:
+                # Reworded in place, never emptied: a removed entry would shift every
+                # later portrait's pick onto a different line.
+                variety = data.get("variety", {}).get(part, [])
+                if not text or not part_key.isdigit() or int(part_key) >= len(variety):
+                    self.send_error(400, f"a {part} line is reworded, not removed")
+                    return
+                variety[int(part_key)] = text
             else:
-                lines.pop(part_key, None)
+                lines = data if part in (None, "monster") else data.setdefault(part, {})
+                if text:
+                    lines[part_key] = text
+                else:
+                    lines.pop(part_key, None)
             write_json(path, data)
             if kind in PORTRAITS:
                 # Their subjects are assembled at load, so re-assemble every portrait set.

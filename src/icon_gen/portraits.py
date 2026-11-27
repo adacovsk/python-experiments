@@ -62,6 +62,11 @@ SEXES = ("male", "female")
 
 # Parts concepts_portraits.json holds; the gallery may edit any of them.
 PORTRAIT_PARTS = ("ancestry", "ancestry_form", "ancestry_sex", "ancestry_dress", "class", "role")
+# The `variety` lists a portrait's framing is picked from. Each entry is a part keyed by
+# its position in the list (`("angle", "3")`), so the gallery edits the line a portrait
+# drew the same way as any other part. A position, not a name: the pick is by position,
+# so an entry is reworded in place and never removed, or every later pick would shift.
+VARIETY_PARTS = ("angle", "light")
 
 
 def _dress(parts: dict[str, dict[str, str]], a_key: str) -> str:
@@ -82,7 +87,9 @@ def _file() -> dict:
 
 def concepts() -> dict[str, dict[str, str]]:
     parts = _file()
-    return {part: parts.get(part, {}) for part in PORTRAIT_PARTS}
+    variety = parts.get("variety", {})
+    return {**{part: parts.get(part, {}) for part in PORTRAIT_PARTS},
+            **{part: {str(i): line for i, line in enumerate(variety.get(part, []))} for part in VARIETY_PARTS}}
 
 
 class Variety:
@@ -97,9 +104,17 @@ class Variety:
         self.ages: dict[str, list[str]] = variety.get("age_by_ancestry", {})
         self.lists: dict[str, list[str]] = {k: v for k, v in variety.items() if isinstance(v, list)}
 
+    def slot(self, key: str, name: str, count: int) -> int:
+        return zlib.crc32(f"{key}:{name}".encode()) % count
+
     def pick(self, key: str, name: str, options: list[str] | None = None) -> str:
         options = options or self.lists.get(name) or [""]
-        return options[zlib.crc32(f"{key}:{name}".encode()) % len(options)]
+        return options[self.slot(key, name, len(options))]
+
+    def parts(self, key: str) -> tuple[tuple[str, str], ...]:
+        """The `variety` entries this portrait's framing was picked from, as editable parts."""
+        return tuple((name, str(self.slot(key, name, len(self.lists[name]))))
+                     for name in VARIETY_PARTS if self.lists.get(name))
 
     def age(self, key: str, ancestry: str) -> str:
         return self.pick(key, "age", self.ages.get(ancestry))
@@ -184,7 +199,8 @@ def load_players(repo: Path) -> dict[str, Ability]:
                         _look(parts["class"], c_key, cls["name"].lower()),
                         vary.framing(key)) if x),
                     parts=(("ancestry", a_key), *((("ancestry_form", form),) if form else ()),
-                           ("ancestry_sex", f"{a_key}_{sex}"), ("class", c_key), ("ancestry_dress", a_key)),
+                           ("ancestry_sex", f"{a_key}_{sex}"), ("class", c_key), ("ancestry_dress", a_key),
+                           *vary.parts(key)),
                 )
     return records
 
@@ -212,7 +228,7 @@ def load_npcs(repo: Path) -> dict[str, Ability]:
                     _look(parts["role"], r_key, role["name"].lower()),
                     vary.framing(key)) if x),
                 parts=(("ancestry", a_key), *((("ancestry_form", form),) if form else ()),
-                       ("role", r_key), ("ancestry_dress", a_key)),
+                       ("role", r_key), ("ancestry_dress", a_key), *vary.parts(key)),
             )
     return records
 
