@@ -50,6 +50,9 @@ figure.queued::after { content:"queued"; }
 figure.rendering::after { content:"regenerating…"; }
 figure.edit-queued::after { content:"edit queued"; }
 figure.editing::after { content:"editing…"; }
+figure.refused { border-color:#c05050; position:relative; }
+figure.refused::after { position:absolute; top:10px; right:10px; padding:2px 6px; border-radius:4px; background:#c05050; color:#111;
+  font-size:11px; font-weight:600; content:"refused: reword concept"; }
 figcaption i { color:var(--pick); font-style:normal; }
 dialog ol { margin:4px 0; padding-left:20px; color:var(--muted); font-size:12px; }
 figure.fresh { box-shadow:0 0 0 2px var(--new); }
@@ -67,6 +70,8 @@ figure { position:relative; }
 .tools { position:absolute; top:10px; left:10px; display:none; gap:4px; }
 figure:hover .tools { display:flex; }
 .tools button { padding:2px 7px; font-size:13px; background:#111d; }
+.tools .unflag { display:none; }
+figure.queued .tools .unflag, figure.edit-queued .tools .unflag, figure.refused .tools .unflag { display:inline-block; }
 summary button { margin-left:12px; font-size:12px; padding:2px 8px; }
 .tabs { display:flex; gap:4px; margin-bottom:8px; }
 .tabs button { border-radius:6px 6px 0 0; border-bottom:2px solid transparent; background:transparent; }
@@ -187,8 +192,15 @@ function card(e) {
     const tools = document.createElement('div');
     tools.className = 'tools';
     tools.innerHTML = `<button></button><button title="Improve this picture, or edit its prompt">✎</button>` +
-      `<button title="Open this picture in the image editor; saving over the file there replaces it">🖌</button>`;
-    const [ok, edit, paint] = tools.querySelectorAll('button');
+      `<button title="Open this picture in the image editor; saving over the file there replaces it">🖌</button>` +
+      `<button class="unflag" title="Cancel the queued regeneration or edit">✕</button>`;
+    const [ok, edit, paint, unflag] = tools.querySelectorAll('button');
+    unflag.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      f.classList.remove('queued', 'edit-queued', 'refused');
+      await fetch('queue', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({set: e.set, key: e.key, queued: false})});
+    });
     paint.addEventListener('click', async ev => {
       ev.stopPropagation();
       const r = await post('open', {set: e.set, key: e.key});
@@ -200,15 +212,14 @@ function card(e) {
     edit.addEventListener('click', ev => { ev.stopPropagation(); openEditor(e); });
     f.appendChild(tools);
     // Live: a click flags it for regeneration on disk; a running build repaints it and
-    // the flag clears itself. Clicking a queued icon un-flags it.
-    // A waiting edit counts as flagged, so clicking it cancels the edit.
+    // the flag clears itself. A click only ever flags: as a toggle, clicking "regenerate"
+    // again on a queued icon silently cancelled the request. ✕ is the one way to un-flag.
     f.addEventListener('click', async () => {
-      if (f.classList.contains('rendering') || f.classList.contains('editing')) return;
-      const queued = !(f.classList.contains('queued') || f.classList.contains('edit-queued'));
-      f.classList.remove('edit-queued');
-      f.classList.toggle('queued', queued);
+      if (['queued', 'edit-queued', 'rendering', 'editing'].some(c => f.classList.contains(c))) return;
+      f.classList.remove('refused');
+      f.classList.add('queued');
       await fetch('queue', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({set: e.set, key: e.key, queued})});
+                            body: JSON.stringify({set: e.set, key: e.key, queued: true})});
     });
   } else {
     if (picked.has(e.key)) f.classList.add('picked');
@@ -421,7 +432,7 @@ async function poll() {
 render(SNAPSHOT);
 if (LIVE) {
   for (const id of ['copy', 'clear', 'n', 'cmd']) $(id).style.display = 'none';
-  $('how').textContent = 'Click an icon to flag it for regeneration (click again to un-flag). ' +
+  $('how').textContent = 'Click an icon to flag it for regeneration; ✕ on a flagged one cancels it. ' +
     'Hover for ✓ (approve), ✎ (improve this picture or edit its prompt) and 🖌 (open it in the image editor). A running build repaints flagged icons first; ' +
     'the new one swaps in with a green outline, and a regenerated approved icon moves back to To review.';
   last = JSON.stringify(SNAPSHOT.map(e => [e.key, e.mtime, e.queue, e.reviewed, e.concept, e.edits.length, e.previous]));
@@ -441,9 +452,14 @@ def queue_states(icons_dir: Path) -> dict[str, str]:
     queue = icons_dir.parent.parent / "queue"
     states: dict[str, str] = {}
     for flag in queue.iterdir() if queue.is_dir() else ():
-        key, claimed, _ = flag.name.partition(".")
+        key, claimed, suffix = flag.name.partition(".")
+        if suffix == "refused":
+            # The last request was refused by the content filter (build.drain); any live
+            # flag or claim for the key says more.
+            states.setdefault(key, "refused")
+            continue
         # A plain flag outranks a claim: re-flagged while rendering means "do it again".
-        if not claimed or key not in states:
+        if not claimed or states.get(key) in (None, "refused"):
             try:
                 edit = flag.stat().st_size > 0
             except FileNotFoundError:

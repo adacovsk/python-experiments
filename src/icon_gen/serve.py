@@ -170,6 +170,9 @@ class Handler(SimpleHTTPRequestHandler):
         queue = OUTPUT / set_name / "queue"
         queue.mkdir(parents=True, exist_ok=True)
         flag = queue / key
+        # A refusal is reported until someone acts on the icon: re-flagging retries it,
+        # un-flagging dismisses it. Removed first so it never counts as a claim below.
+        (queue / f"{key}.refused").unlink(missing_ok=True)
         if queued:
             # Already being regenerated: the claim is the flag, so a second one would
             # only queue a needless second repaint once this one finishes.

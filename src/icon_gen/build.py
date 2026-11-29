@@ -413,11 +413,14 @@ class Build:
         temporary.write_text(json.dumps(on_disk, indent=1, sort_keys=True))
         os.replace(temporary, self.manifest_path)
 
-    def drain(self, every: dict[str, ability_data.Ability]) -> int:
-        """Handle every icon flagged in the gallery, ahead of the run's own list."""
+    def drain(self, every: dict[str, ability_data.Ability], limit: int | None = None) -> int:
+        """Handle the icons flagged in the gallery, ahead of the run's own list: all of
+        them, or at most `limit` so a watching build can take turns between sets."""
         self.refresh(every)
         done = 0
         for key in self.queue.flagged():
+            if limit is not None and done >= limit:
+                break
             # Only Workers AI edits; the local server has no edit model loaded. Leaving the
             # flag unclaimed keeps it for the Cloudflare build rather than failing it here.
             if "improve" in Queue.request(self.queue.directory / key) and self.args.backend != "cloudflare":
@@ -448,6 +451,11 @@ class Build:
                 self.refused.append(key)
                 outcome = "edit refused by the content filter"
             claimed.unlink(missing_ok=True)
+            if "refused" in outcome:
+                # Left beside the queue so the gallery says so: without it a refused flag
+                # simply vanished, and the unchanged picture read as a repaint that came
+                # out the same. Flagging again or un-flagging clears it (serve.flag).
+                (self.queue.directory / f"{key}.refused").touch()
             done += 1
             print(f"  {key} (flagged in the gallery): {outcome}", flush=True)
         return done
@@ -594,7 +602,13 @@ def main() -> None:
             watched.append((other, records))
 
     def drain() -> int:
-        return sum(each.drain(records) for each, records in watched)
+        # One flag per set per round: draining a set whole before the next let a long
+        # queue in one set (dozens of portraits at an hour each on the local model) hold
+        # every other set's flags for days.
+        total = 0
+        while handled := sum(each.drain(records, limit=1) for each, records in watched):
+            total += handled
+        return total
     if args.reroll:
         # A new attempt number changes the cache key, so the next render replaces it;
         # the old picture is set aside under history/replaced/, not overwritten.
