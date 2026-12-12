@@ -2,7 +2,12 @@
 icon pipeline renders.
 
 - **players** — every ancestry × class × sex, keyed `<ancestry>_<class>_<sex>`
-  (`dwarf_cleric_female`): what character creation offers.
+  (`dwarf_cleric_female`), and every ancestry × versatile heritage × sex, keyed
+  `<ancestry>_<heritage>_<sex>` (`dwarf_changeling_female`): what character creation
+  offers. A versatile heritage is a heritage any ancestry may take in place of its own,
+  so it is drawn on that ancestry's body and filed in that ancestry's group, with the
+  heritage standing where a class would. It takes no class: the game picks a portrait by
+  ancestry, heritage and sex, and a class there would multiply the set by sixteen.
 - **npcs** — every NPC role × ancestry, keyed `<role>_<ancestry>` (`guard_captain_elf`).
   The game composes an NPC from a role in `npcs.json` and the ancestry it spawns with,
   so this is every NPC it can produce.
@@ -19,6 +24,10 @@ the ancestry line alone pulls the model wrong.
 (`leshy_fungus`, `leshy_gourd`): each portrait takes one, picked per key. One line
 reading "leaves, flowers or fungus" let the model take the cheapest option every time
 — a human with a wreath — so each form is its own concrete line instead.
+
+`heritage`, `heritage_form` and `heritage_dress` are the same three for a versatile
+heritage, laid over the ancestry's own: they name only its tells (a changeling's
+mismatched eyes), never a body, which the ancestry supplies.
 
 `ancestry_dress` is how that people makes and wears things — materials, motifs, fit —
 and it restyles the class or role's kit. Without it the class line is the only thing
@@ -61,7 +70,8 @@ SEXES = ("male", "female")
 
 
 # Parts concepts_portraits.json holds; the gallery may edit any of them.
-PORTRAIT_PARTS = ("ancestry", "ancestry_form", "ancestry_sex", "ancestry_dress", "class", "role")
+PORTRAIT_PARTS = ("ancestry", "ancestry_form", "ancestry_sex", "ancestry_dress",
+                  "heritage", "heritage_form", "heritage_dress", "class", "role")
 # The `variety` lists a portrait's framing is picked from. Each entry is a part keyed by
 # its position in the list (`("angle", "3")`), so the gallery edits the line a portrait
 # drew the same way as any other part. A position, not a name: the pick is by position,
@@ -75,10 +85,14 @@ def _dress(parts: dict[str, dict[str, str]], a_key: str) -> str:
     return f"their clothing and gear made in their own people's style, {line}" if line else ""
 
 
-def _form(parts: dict[str, dict[str, str]], key: str, a_key: str) -> str | None:
-    """The `ancestry_form` key this portrait takes, if its ancestry has any: stable per key."""
-    forms = sorted(k for k in parts["ancestry_form"] if k.startswith(f"{a_key}_"))
-    return forms[zlib.crc32(f"{key}:form".encode()) % len(forms)] if forms else None
+def _form(parts: dict[str, dict[str, str]], key: str, a_key: str, part: str = "ancestry_form") -> str | None:
+    """The `part` key (`ancestry_form`, `heritage_form`) this portrait takes, if `a_key`
+    has any there: stable per key."""
+    forms = sorted(k for k in parts[part] if k.startswith(f"{a_key}_"))
+    # `ancestry_form` keeps its original "form" seed: a new seed would re-pick the form of
+    # every existing portrait, and with it the prompt of every one not yet approved.
+    seed = "form" if part == "ancestry_form" else part
+    return forms[zlib.crc32(f"{key}:{seed}".encode()) % len(forms)] if forms else None
 
 
 def _file() -> dict:
@@ -128,12 +142,19 @@ class Variety:
         return ", ".join(x for x in (self.pick(key, "angle"), self.pick(key, "light")) if x)
 
 
-def _merged(repo: Path, folder: str) -> dict[str, dict]:
-    """Every record under every pack's `data/en/<folder>/*.json`, whose top level is `{folder: {key: record}}`."""
+def _merged(repo: Path, folder: str, table: str | None = None) -> dict[str, dict]:
+    """Every record under every pack's `data/en/<folder>/*.json`, from the file's top-level
+    `table` (default: the folder's own name, `{folder: {key: record}}`)."""
     merged: dict[str, dict] = {}
     for path in sorted(p for d in data_dirs(repo) for p in (d / folder).glob("*.json")):
-        merged.update(json.loads(path.read_text())[folder])
+        merged.update(json.loads(path.read_text()).get(table or folder, {}))
     return merged
+
+
+def _versatile(repo: Path) -> dict[str, dict]:
+    """Every versatile heritage: the ancestries dataset keeps them in their own table,
+    since they are not ancestries."""
+    return _merged(repo, "ancestries", "versatile_heritages")
 
 
 def _roles(repo: Path) -> dict[str, dict]:
@@ -170,8 +191,10 @@ def _role_facts(role: dict) -> str:
 def load_players(repo: Path) -> dict[str, Ability]:
     parts, vary = concepts(), Variety()
     ancestries, classes = _merged(repo, "ancestries"), _merged(repo, "classes")
+    heritages = _versatile(repo)
     records = {}
     for a_key, ancestry in ancestries.items():
+        records.update(_heritage_players(parts, vary, a_key, ancestry, heritages))
         for c_key, cls in classes.items():
             for sex in SEXES:
                 key = f"{a_key}_{c_key}_{sex}"
@@ -202,6 +225,45 @@ def load_players(repo: Path) -> dict[str, Ability]:
                            ("ancestry_sex", f"{a_key}_{sex}"), ("class", c_key), ("ancestry_dress", a_key),
                            *vary.parts(key)),
                 )
+    return records
+
+
+def _heritage_players(parts: dict[str, dict[str, str]], vary: Variety, a_key: str, ancestry: dict,
+                      heritages: dict[str, dict]) -> dict[str, Ability]:
+    """This ancestry's portraits for each versatile heritage and sex: its own body and
+    dress with the heritage's tells laid over, and no class."""
+    records = {}
+    for h_key, heritage in heritages.items():
+        for sex in SEXES:
+            key = f"{a_key}_{h_key}_{sex}"
+            form = _form(parts, key, a_key)
+            h_form = _form(parts, key, h_key, "heritage_form")
+            h_dress = parts["heritage_dress"].get(h_key)
+            records[key] = Ability(
+                key=key, name=f"{ancestry['name']} {heritage['name']} ({sex})",
+                description=_card(vary, key, a_key, form,
+                                  (ancestry["name"], ancestry.get("description", "")),
+                                  (heritage["name"], heritage.get("description", ""))),
+                kind=f"Players · {ancestry['name']}", traits=(), mechanics=(), damage_type=None,
+                actions="passive", area=None,
+                subject="; ".join(x for x in (
+                    # The heritage is named as one more adjective on the one figure, like
+                    # the class on a class portrait: "a female dwarf changeling", whose
+                    # body is the dwarf line's and whose tells are the heritage line's.
+                    f"{vary.who(key, a_key, sex, ancestry['name'].lower(), heritage['name'].lower())}: "
+                    f"{_look(parts['ancestry'], a_key, ancestry['name'].lower())}",
+                    parts["ancestry_form"].get(form, ""),
+                    parts["ancestry_sex"].get(f"{a_key}_{sex}"),
+                    _look(parts["heritage"], h_key, heritage["name"].lower()),
+                    parts["heritage_form"].get(h_form, ""),
+                    _dress(parts, a_key),
+                    f"with touches of their other lineage: {h_dress}" if h_dress else "",
+                    vary.framing(key)) if x),
+                parts=(("ancestry", a_key), *((("ancestry_form", form),) if form else ()),
+                       ("ancestry_sex", f"{a_key}_{sex}"), ("heritage", h_key),
+                       *((("heritage_form", h_form),) if h_form else ()), ("ancestry_dress", a_key),
+                       *((("heritage_dress", h_key),) if h_dress else ()), *vary.parts(key)),
+            )
     return records
 
 
@@ -298,13 +360,14 @@ def load_monsters(repo: Path) -> dict[str, Ability]:
 
 
 # The concept parts each portrait set is assembled from.
-PARTS = {"players": ("ancestry", "class"), "npcs": ("ancestry", "role"), "monsters": ("monster",)}
+PARTS = {"players": ("ancestry", "heritage", "class"), "npcs": ("ancestry", "role"), "monsters": ("monster",)}
 
 
 def missing_parts(repo: Path, records: str) -> list[str]:
     """`part/key` for every part of this set with no concept yet, and stale ones."""
     parts = {**concepts(), "monster": monster_concepts()}
-    sources = {"ancestry": lambda: _merged(repo, "ancestries"), "class": lambda: _merged(repo, "classes"),
+    sources = {"ancestry": lambda: _merged(repo, "ancestries"), "heritage": lambda: _versatile(repo),
+               "class": lambda: _merged(repo, "classes"),
                "role": lambda: _roles(repo), "monster": lambda: _monsters(repo)}
     wanted = {part: set(sources[part]()) for part in PARTS[records]}
     missing = [f"{part}/{key}" for part, keys in wanted.items() for key in sorted(keys - parts[part].keys())]
