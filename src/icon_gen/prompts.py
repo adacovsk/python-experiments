@@ -35,7 +35,8 @@ STYLE_FILE = HERE / "styles.json"
 #   so every boar and shark came out robed. The monster line names only a body in its
 #   natural hide and never clothing, which at these settings would draw it.
 # - Items: "flat woodcut print, bold outlines, simplified graphic shapes" drew cartoons
-#   beside the engraved portraits, so items take the portraits' engraving wording. Their
+#   beside the engraved portraits, so items take the portraits' engraving wording, less
+#   "tarot card", which draws a lone object as a card: inside a bordered box under a title. Their
 #   light is soft, not "one hard light against deep shadow": an item is cut out by its
 #   difference from the black background, and a shadowed side would be cut away with it.
 STYLE_KEYS = ("icons", "items", "portraits", "monsters")
