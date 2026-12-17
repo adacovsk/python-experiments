@@ -12,6 +12,8 @@ a repaint replaced. GET /prompt.json shows the full prompt an icon is painted fr
 POST /style rewrites the style line every prompt in its sets ends with. POST /open
 puts a working copy of an icon's picture in <set>/manual/ and opens it in the image
 editor; once the copy is saved over, the next poll takes it as the icon's picture.
+GET /local.json and POST /local read and switch the local FLUX.2 renderer (the
+icon-gen-local user service) on or off, for the page's "Local renders" checkbox.
 Bound to 127.0.0.1 only.
 """
 from __future__ import annotations
@@ -56,6 +58,22 @@ SETS = (
 KINDS = {set_name: kind for set_name, kind, _ in SETS}
 # Review marks and concept files are read-modify-written; the server is threaded.
 LOCK = threading.Lock()
+# The local renderer keeps a core busy for days (sd-server under `--watch`); the page
+# switches it with a checkbox. Start/stop only, never enable/disable: the units are
+# installed with `systemctl --user link`, and disable deletes that link along with the
+# boot symlink, leaving the unit not-found. Whether it starts at login stays as set up.
+LOCAL_UNIT = "icon-gen-local.service"
+
+
+def local_enabled() -> bool:
+    # "activating" covers the wait between a crash and its restart: still switched on.
+    state = subprocess.run(["systemctl", "--user", "is-active", LOCAL_UNIT], capture_output=True, text=True).stdout
+    return state.strip() in ("active", "activating", "reloading")
+
+
+def set_local(enabled: bool) -> None:
+    subprocess.run(["systemctl", "--user", "start" if enabled else "stop", LOCAL_UNIT],
+                   check=True, capture_output=True)
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -120,6 +138,9 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 self.send_json(info)
             return
+        if path == "/local.json":
+            self.send_json({"enabled": local_enabled()})
+            return
         if path in ("/", "/gallery.html"):
             gallery.write_page(OUTPUT / "gallery.html", self.all_entries(), "cloudflare")
             self.path = "/gallery.html"
@@ -131,12 +152,15 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         route = {"/queue": self.post_queue, "/review": self.post_review, "/concept": self.post_concept,
                  "/improve": self.post_improve, "/undo": self.post_undo, "/style": self.post_style,
-                 "/open": self.post_open}
+                 "/open": self.post_open, "/local": self.post_local}
         handler = route.get(self.path.split("?", 1)[0])
         if handler is None:
             self.send_error(404)
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 2) or b"{}")
+        if handler == self.post_local:
+            handler(body)
+            return
         set_name = str(body.get("set", ""))
         # Set and keys come from the page, so only accept a known set and its real keys:
         # that is what keeps a crafted request from naming a path outside the output.
@@ -156,6 +180,14 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def post_local(self, body: dict) -> None:
+        try:
+            set_local(bool(body.get("enabled")))
+        except subprocess.CalledProcessError as error:
+            self.send_error(500, (error.stderr or b"").decode(errors="replace").strip() or "systemctl failed")
+            return
+        self.reply({"enabled": local_enabled()})
 
     def post_queue(self, set_name: str, body: dict) -> None:
         """Flag or un-flag an icon for regeneration: an empty file per key in <set>/queue/."""

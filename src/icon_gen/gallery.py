@@ -105,6 +105,8 @@ dialog .style { color:#8fb0d8; }
     <button id="unfold">Expand all</button>
     <span id="n">0 selected</span>
     <span id="live"></span>
+    <label id="local-wrap" style="display:none" title="The local FLUX.2 renderer (icon-gen-local service). It keeps a CPU core busy while on. Starts or stops it now; whether it runs after a reboot is left to its systemd setup.">
+      <input type="checkbox" id="local"> Local renders</label>
   </div>
   <input id="cmd" readonly value="">
 </header>
@@ -427,11 +429,31 @@ async function poll() {
     if (sig !== last) { last = sig; render(entries); }
     $('live').textContent = `live · ${new Date().toLocaleTimeString()}`;
   } catch { $('live').textContent = 'live · server not responding'; }
+  pollLocal();
 }
+
+// The checkbox follows the service, so a change made outside the page shows up too;
+// a poll landing mid-switch leaves it alone.
+let switching = false;
+async function pollLocal() {
+  if (switching) return;
+  try { $('local').checked = (await (await fetch('local.json', {cache: 'no-store'})).json()).enabled; } catch {}
+}
+$('local').onchange = async () => {
+  const box = $('local');
+  switching = true; box.disabled = true;
+  try {
+    const r = await post('local', {enabled: box.checked});
+    if (r.ok) box.checked = (await r.json()).enabled;
+    else { box.checked = !box.checked; alert(`Could not switch local renders: ${r.status} ${r.statusText}`); }
+  } catch { box.checked = !box.checked; }
+  switching = false; box.disabled = false;
+};
 
 render(SNAPSHOT);
 if (LIVE) {
   for (const id of ['copy', 'clear', 'n', 'cmd']) $(id).style.display = 'none';
+  $('local-wrap').style.display = '';
   $('how').textContent = 'Click an icon to flag it for regeneration; ✕ on a flagged one cancels it. ' +
     'Hover for ✓ (approve), ✎ (improve this picture or edit its prompt) and 🖌 (open it in the image editor). A running build repaints flagged icons first; ' +
     'the new one swaps in with a green outline, and a regenerated approved icon moves back to To review.';
