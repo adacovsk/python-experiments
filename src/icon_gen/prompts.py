@@ -34,6 +34,10 @@ STYLE_FILE = HERE / "styles.json"
 # - Monsters: "portrait", "upper body" and gold "on clothing" describe a dressed bust,
 #   so every boar and shark came out robed. The monster line names only a body in its
 #   natural hide and never clothing, which at these settings would draw it.
+# - Items: "flat woodcut print, bold outlines, simplified graphic shapes" drew cartoons
+#   beside the engraved portraits, so items take the portraits' engraving wording. Their
+#   light is soft, not "one hard light against deep shadow": an item is cut out by its
+#   difference from the black background, and a shadowed side would be cut away with it.
 STYLE_KEYS = ("icons", "items", "portraits", "monsters")
 # Only read with CFG above 1; at the distilled models' settings it is inert, which is
 # why the composer fades picture edges rather than relying on it.
