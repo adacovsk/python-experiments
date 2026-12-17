@@ -171,6 +171,10 @@ def load_effects(repo: Path, conditions: set[str]) -> dict[str, Ability]:
     One record per direction the data actually uses, `<key>_buff` and `<key>_debuff`,
     each sided by its mechanic kind, so +AC and -AC share a picture but not a palette.
     The description lists the abilities that apply it, as context for its concept.
+
+    Only ability records are read, never item records. The effect a consumed potion,
+    elixir, poison or other item applies is shown with that item's own icon, so it is
+    never painted a picture of its own here.
     """
     used: dict[tuple[str, str], list[str]] = {}
     for path in sorted(p for d in data_dirs(repo) for p in d.rglob("*.json")):
@@ -218,6 +222,8 @@ ITEM_CATEGORIES = {
     "scrolls": ("Scroll", "a rolled spell scroll"),
     "wands": ("Wand", "a magic wand"),
 }
+# Every kind an item record takes: the composer frames none of them (`compose.is_item`).
+ITEM_KINDS = frozenset(kind for kind, _ in ITEM_CATEGORIES.values()) | {"Shield"}
 # One spell's scroll is the same object as any other's: they share one picture, told
 # apart by the palette their spell takes.
 SPELL_CARRIERS = {"scrolls": "scroll", "wands": "wand"}
@@ -236,6 +242,16 @@ GRADES = {"minor": 1, "lesser": 2, "moderate": 3, "greater": 4, "major": 5, "sup
 # A graded family's member with no grade word is its standard item, between lesser and
 # greater (`minstrels_sash` beside `greater_minstrels_sash`).
 STANDARD_GRADE = GRADES["moderate"]
+
+
+def _item_actions(record: dict) -> str:
+    """An item's activation cost in `Ability.actions` terms. Items state it as a count
+    (`"activation_actions": 1`) or as a single action kind (`"activation": "Action"`),
+    not as the ability records' `{"Action": n}`, so `_activation` does not read them."""
+    if isinstance(record.get("activation_actions"), int):
+        return str(record["activation_actions"])
+    return {"Action": "1", "TwoAction": "2", "Reaction": "reaction", "FreeAction": "free",
+            "Activity": "long"}.get(str(record.get("activation")), "passive")
 
 
 def _grade_words(text: str) -> list[int]:
@@ -333,7 +349,7 @@ def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
             traits=spell.traits if spell else traits,
             mechanics=spell.mechanics if spell else (),
             damage_type=spell.damage_type if spell else damage.lower() if isinstance(damage, str) else None,
-            actions="passive",
+            actions=_item_actions(record),
             area=None,
             stated_side=None if spell else "healing" if "healing" in traits else None,
             picture=family,

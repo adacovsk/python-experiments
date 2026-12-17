@@ -8,8 +8,12 @@ Layers, back to front:
 - **colour coding** — the palette that applies (damage type, else harm/heal/help,
   else tradition, else ability type): the picture is gradient-mapped onto its ramp,
   and the frame's inner rim takes its middle colour;
-- **badges** — action cost pips top-left, area shape mark or an item's grade meter
+- **badges** — action cost pips top-left, area shape mark or an item's grade stars
   bottom-right, drawn as vectors so they are crisp at any export size.
+
+An item icon (`is_item`) has no frame: the picture stands on a transparent background
+so the game can place it on any slot, and its badges carry a dark outline instead of a
+plate so they read on whatever is behind them.
 
 Composed at 4x the export size and downscaled once, for clean antialiasing.
 """
@@ -23,7 +27,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from abilities import Ability
+from abilities import ITEM_KINDS, Ability
 
 HERE = Path(__file__).resolve().parent
 PALETTE = tomllib.loads((HERE / "palette.toml").read_text())
@@ -32,6 +36,12 @@ BACKGROUND = (16, 16, 22, 255)
 RIM = (176, 168, 152, 255)
 BADGE = (240, 232, 214, 255)
 BADGE_SHADOW = (0, 0, 0, 200)
+STAR = (236, 196, 92, 255)
+STAR_FACET = (255, 240, 200, 255)
+
+
+def is_item(ability: Ability) -> bool:
+    return ability.kind in ITEM_KINDS
 
 
 def palette(ability: Ability) -> dict:
@@ -150,7 +160,8 @@ def _square(image: Image.Image) -> Image.Image:
     return canvas
 
 
-def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float) -> Image.Image:
+def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float,
+                solid: bool = False) -> Image.Image:
     """The render's subject, cut from its background, recoloured onto its palette's
     ramp, cropped to its own extent, scaled to fill `box`, with a dark outline.
 
@@ -159,7 +170,8 @@ def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float
     Cropping to the subject's bounding box is what makes it large: the model rarely
     fills its canvas, and placing the whole render left the subject a fraction of the
     icon. Dark strokes inside the subject cut out too, which is invisible: the frame's
-    fill behind them is just as dark.
+    fill behind them is just as dark. With no frame behind it (`solid`), those holes
+    would show the background, so every hole enclosed by the subject is filled back in.
     """
     with Image.open(io.BytesIO(render_png)) as image:
         rgb = np.asarray(_square(image.convert("RGB")), dtype=np.float32)
@@ -176,6 +188,8 @@ def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float
     yy, xx = np.mgrid[0:n, 0:n]
     radius = np.hypot(xx - n / 2, yy - n / 2) / (n / 2)
     alpha *= np.clip((0.92 - radius) / 0.22, 0.0, 1.0)
+    if solid:
+        alpha = _fill_holes(alpha)
 
     ys, xs = np.nonzero(alpha > 0.3)
     if len(xs):
@@ -198,6 +212,28 @@ def glyph_layer(render_png: bytes, box: int, ramp: list[list[int]], blend: float
     return Image.alpha_composite(shadow, glyph)
 
 
+def _fill_holes(alpha: np.ndarray) -> np.ndarray:
+    """`alpha` with every pixel the backdrop cannot reach from the border made opaque:
+    the dark strokes and shadows inside the subject, which the cut removed because they
+    are as dark as the backdrop."""
+    solid = Image.fromarray(((alpha > 0.3) * 255).astype(np.uint8))
+    padded = Image.new("L", (solid.width + 2, solid.height + 2), 0)
+    padded.paste(solid, (1, 1))
+    ImageDraw.floodfill(padded, (0, 0), 128)
+    outside = np.asarray(padded)[1:-1, 1:-1] == 128
+    return np.where(outside, alpha, 1.0)
+
+
+def outlined(layer: Image.Image) -> Image.Image:
+    """`layer` over a dark halo of its own shape, so a badge drawn without a plate still
+    reads over a light background."""
+    spread = max(3, layer.width // 48) | 1
+    halo = layer.getchannel("A").filter(ImageFilter.MaxFilter(spread)).filter(ImageFilter.GaussianBlur(spread / 3))
+    shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+    shadow.paste(Image.new("RGBA", layer.size, (0, 0, 0, 240)), mask=halo)
+    return Image.alpha_composite(shadow, layer)
+
+
 def fill(size: int, mask: Image.Image) -> Image.Image:
     """The frame's fill: flat and as dark as the renders' own black backdrop.
 
@@ -218,19 +254,22 @@ def _diamond(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, filled: 
     draw.polygon(points, fill=BADGE if filled else None, outline=BADGE, width=width)
 
 
-def draw_badges(canvas: Image.Image, ability: Ability) -> None:
+def draw_badges(canvas: Image.Image, ability: Ability, plated: bool = True) -> None:
+    """Action cost top-left and area shape bottom-right. `plated` puts a dark plate
+    behind each group, so it reads over the rim and the glyph; an unframed item icon is
+    drawn without one and outlined (`outlined`) instead."""
     size = canvas.width
     draw = ImageDraw.Draw(canvas)
     r, w = size * 0.055, max(2, size // 64)
-    x0, y0 = size * 0.2, size * 0.2
+    corner = 0.2 if plated else 0.1
+    x0, y0 = size * corner, size * corner
     ax, ay = size * 0.8, size * 0.8
-    # A dark plate behind each badge group, so it reads over the rim and the glyph.
     plate = (8, 8, 12, 215)
     pips = int(ability.actions) if ability.actions in ("1", "2", "3") else (1 if ability.actions != "passive" else 0)
-    if pips:
+    if pips and plated:
         draw.rounded_rectangle((x0 - r * 1.6, y0 - r * 1.6, x0 + r * (2.1 * (pips - 1) + 1.6), y0 + r * 1.6),
                                radius=r, fill=plate)
-    if ability.area:
+    if ability.area and plated:
         draw.ellipse((ax - r * 1.9, ay - r * 1.9, ax + r * 1.9, ay + r * 1.9), fill=plate)
     if ability.actions in ("1", "2", "3"):
         for i in range(int(ability.actions)):
@@ -245,9 +284,6 @@ def draw_badges(canvas: Image.Image, ability: Ability) -> None:
         draw.polygon([(x0 - r, y0 - r), (x0 + r, y0 - r), (x0, y0)], fill=BADGE)
         draw.polygon([(x0 - r, y0 + r), (x0 + r, y0 + r), (x0, y0)], fill=BADGE)
 
-    if ability.grade:
-        draw_grade(draw, size, ability.grade, plate)
-
     if ability.area == "Burst" or ability.area == "Ring":
         draw.ellipse((ax - r, ay - r, ax + r, ay + r), outline=BADGE, width=w * 2)
         if ability.area == "Burst":
@@ -258,28 +294,24 @@ def draw_badges(canvas: Image.Image, ability: Ability) -> None:
         draw.line((ax - r * 1.2, ay + r * 1.2, ax + r * 1.2, ay - r * 1.2), fill=BADGE, width=w * 3)
 
 
-# The rungs of the grade ladder: abilities.GRADES' highest value.
-GRADE_RUNGS = 6
+def _star(cx: float, cy: float, r: float) -> list[tuple[float, float]]:
+    return [(cx + (r if i % 2 == 0 else r * 0.45) * math.cos(-math.pi / 2 + i * math.pi / 5),
+             cy + (r if i % 2 == 0 else r * 0.45) * math.sin(-math.pi / 2 + i * math.pi / 5))
+            for i in range(10)]
 
 
-def draw_grade(draw: ImageDraw.ImageDraw, size: int, grade: int, plate: tuple[int, ...]) -> None:
-    """An item's grade as a rising bar meter in the bottom-right corner, lit up to its
-    rung: a signal-strength shape reads as "more is better" without knowing whether
-    greater outranks major. Every family climbs the same ladder, so a lesser item lights
-    the same two bars in any family."""
-    bar, gap = size * 0.036, size * 0.014
-    tallest = size * 0.17
-    right, bottom = size * 0.88, size * 0.88
-    left = right - GRADE_RUNGS * bar - (GRADE_RUNGS - 1) * gap
-    pad = size * 0.022
-    draw.rounded_rectangle((left - pad, bottom - tallest - pad, right + pad, bottom + pad), radius=pad, fill=plate)
-    # Opaque: ImageDraw replaces pixels rather than blending, so a translucent bar
-    # would punch a hole through the icon.
-    dim = (78, 74, 68, 255)
-    for rung in range(GRADE_RUNGS):
-        x = left + rung * (bar + gap)
-        top = bottom - tallest * (rung + 2) / (GRADE_RUNGS + 1)
-        draw.rectangle((x, top, x + bar, bottom), fill=BADGE if rung < grade else dim)
+def draw_grade(canvas: Image.Image, grade: int) -> None:
+    """An item's grade as that many stars in a row from the bottom-right corner: a
+    lesser item shows the same two stars in any family, and more stars read as better
+    without knowing whether greater outranks major. Only the earned stars are drawn, so
+    the row stays short and clear of the picture."""
+    size = canvas.width
+    draw = ImageDraw.Draw(canvas)
+    r = size * 0.055
+    for i in range(grade):
+        cx, cy = size * 0.92 - i * r * 2.15, size * 0.92
+        draw.polygon(_star(cx, cy, r), fill=STAR)
+        draw.polygon(_star(cx - r * 0.08, cy - r * 0.1, r * 0.35), fill=STAR_FACET)
 
 
 def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Image:
@@ -289,6 +321,9 @@ def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Imag
     mask = frame_mask(shape, size, inset)
     scheme = palette(ability)
     colour = tuple(scheme["ramp"][len(scheme["ramp"]) // 2])
+
+    if is_item(ability):
+        return compose_item(ability, render_png, export_size, scheme)
 
     canvas = fill(size, mask)
 
@@ -304,6 +339,24 @@ def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Imag
     canvas = Image.alpha_composite(canvas, rim(shape, size, inset, colour))
 
     draw_badges(canvas, ability)
+    return canvas.resize((export_size, export_size), Image.Resampling.LANCZOS)
+
+
+def compose_item(ability: Ability, render_png: bytes, export_size: int, scheme: dict) -> Image.Image:
+    """An item icon: the picture alone on a transparent background, holes filled, with
+    its action cost and grade drawn as outlined badges over it."""
+    size = export_size * 4
+    glyph_size = int(size * 0.92)
+    glyph = glyph_layer(render_png, glyph_size, scheme["ramp"], scheme.get("blend", PALETTE["blend"]), solid=True)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    offset = (size - glyph_size) // 2
+    canvas.alpha_composite(glyph, (offset, offset))
+
+    badges = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw_badges(badges, ability, plated=False)
+    if ability.grade:
+        draw_grade(badges, ability.grade)
+    canvas = Image.alpha_composite(canvas, outlined(badges))
     return canvas.resize((export_size, export_size), Image.Resampling.LANCZOS)
 
 
