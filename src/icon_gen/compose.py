@@ -20,6 +20,7 @@ Composed at 4x the export size and downscaled once, for clean antialiasing.
 from __future__ import annotations
 
 import io
+import json
 import math
 import tomllib
 from pathlib import Path
@@ -59,6 +60,14 @@ def palette(ability: Ability) -> dict:
         if entry:
             return entry
     return PALETTE["ability_type"]["General"]
+
+
+def look(ability: Ability) -> tuple:
+    """Everything an icon is composed from except its grade: records with the same look
+    differ only by their grade stars, so one review covers them all. Keep it in step
+    with what `compose` reads."""
+    return (ability.picture or ability.key, json.dumps(palette(ability), sort_keys=True),
+            ability.bulk, ability.actions, ability.area, ability.kind in ITEM_KINDS)
 
 
 def gradient_map(rgb: np.ndarray, ramp: list[list[int]], blend: float) -> np.ndarray:

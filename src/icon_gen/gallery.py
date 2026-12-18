@@ -19,6 +19,7 @@ from collections import Counter
 from pathlib import Path
 
 from abilities import Ability
+from compose import look
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -172,12 +173,12 @@ const $ = id => document.getElementById(id);
 function card(e) {
   const f = document.createElement('figure');
   f.dataset.key = e.key;
-  f.dataset.text = `${e.key} ${e.name} ${e.concept} ${e.description}`.toLowerCase();
+  f.dataset.text = `${e.members.join(" ")} ${e.name} ${e.concept} ${e.description}`.toLowerCase();
   f.title = e.description ? `${e.description}\n\nConcept: ${e.concept}` : e.concept;
   f.innerHTML = `<img loading="lazy" alt=""><figcaption><b></b><span></span></figcaption>`;
   f.querySelector('img').src = `${e.src}?v=${e.mtime}`;
   f.querySelector('b').textContent = e.name;
-  f.querySelector('span').textContent = e.key;
+  f.querySelector('span').textContent = e.members.length > 1 ? `${e.key} + ${e.members.length - 1} more grades` : e.key;
   if (e.description) {
     const desc = document.createElement('p');
     desc.textContent = e.description;
@@ -308,7 +309,8 @@ function review(list, reviewed) {
   for (const e of list) {
     e.reviewed = reviewed;
     if (!bySet.has(e.set)) bySet.set(e.set, []);
-    bySet.get(e.set).push(e.key);
+    // A card stands for every grade of its item (`_one_per_look`).
+    bySet.get(e.set).push(...e.members);
   }
   const y = scrollY;
   render(current);
@@ -566,7 +568,30 @@ def entries(icons_dir: Path, base: Path, abilities: dict[str, Ability], concepts
             # How many pictures a repaint replaced and "Previous picture" can bring back.
             "previous": len(previous.get(ability.picture or path.stem, [])),
         })
-    return found
+    return _one_per_look(found, abilities)
+
+
+def _one_per_look(found: list[dict], abilities: dict[str, Ability]) -> list[dict]:
+    """`found` with the grades of one item folded into a single card.
+
+    A graded family's members share a picture and differ only by their grade stars
+    (`compose.look`), so they are reviewed as one: the card shows the family's own
+    member (the key its picture is named after), else its lowest grade, and approving
+    it approves every member. It counts as reviewed only once every member's current icon is."""
+    groups: dict[tuple, list[dict]] = {}
+    for entry in found:
+        groups.setdefault(look(abilities[entry["key"]]), []).append(entry)
+    folded = []
+    for members in groups.values():
+        shown = min(members, key=lambda e: (e["key"] != abilities[e["key"]].picture, abilities[e["key"]].grade))
+        folded.append({
+            **shown,
+            "members": [e["key"] for e in members],
+            "mtime": max(e["mtime"] for e in members),
+            "queue": next((e["queue"] for e in members if e["queue"]), ""),
+            "reviewed": all(e["reviewed"] for e in members),
+        })
+    return folded
 
 
 def write(dest: Path, icons_dir: Path, abilities: dict[str, Ability], concepts: dict[str, str], backend: str) -> Path:
