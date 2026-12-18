@@ -342,26 +342,37 @@ def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Imag
     return canvas.resize((export_size, export_size), Image.Resampling.LANCZOS)
 
 
-# How much of the icon an item's picture fills, by its Bulk. The glyph is cropped to
-# the subject before scaling, so without this a ring fills the frame as fully as a
-# suit of plate. Steps rather than a formula: Bulk is a coarse ladder (negligible,
-# light, 1, 2, 3+), and each rung reads as its own size beside the others.
-ITEM_SCALE = ((0.0, 0.5), (0.1, 0.62), (1.0, 0.76), (2.0, 0.86), (3.0, 0.92))
+# How large an item's picture looks, by its Bulk: negligible, light, 1, 2, 3+. Steps
+# rather than a formula, since Bulk is a coarse ladder and each rung should read as
+# its own size beside the others. Without them every picture, cropped to its subject,
+# filled the icon alike and a compass looked as large as half plate.
+ITEM_SIZE = ((0.0, 0.385), (0.1, 0.48), (1.0, 0.585), (2.0, 0.66), (3.0, 0.71))
+# The picture's longest side never exceeds this fraction of the icon.
+ITEM_MAX = 0.92
+# How much a picture's shape counts toward how large it looks. A picture's longest
+# side alone (0) makes a spear as slight as a ring, since it covers a sliver of its
+# square; its area alone (0.5) blows a ring up to a spear's length. Between the two,
+# a long thin item is drawn longer than a compact one of the same Bulk.
+SHAPE_WEIGHT = 0.25
 
 
-def item_scale(bulk: float | None) -> float:
-    """The fraction of the icon an item of `bulk` fills. A record stating no Bulk
-    (a scroll, a wand) is light."""
+def item_size(bulk: float | None) -> float:
+    """How large an item of `bulk` looks, as the side of the icon a picture that fills
+    its square would take. A record stating no Bulk (a scroll, a wand) is light."""
     bulk = 0.1 if bulk is None else bulk
-    return max(scale for floor, scale in ITEM_SCALE if bulk >= floor)
+    return max(size for floor, size in ITEM_SIZE if bulk >= floor)
 
 
 def compose_item(ability: Ability, render_png: bytes, export_size: int, scheme: dict) -> Image.Image:
-    """An item icon: the picture alone on a transparent background, holes filled, with
-    its action cost and grade drawn as outlined badges over it."""
+    """An item icon: the picture alone on a transparent background, holes filled, sized
+    by its Bulk and shape (`ITEM_SIZE`, `SHAPE_WEIGHT`), with its action cost and grade
+    drawn as outlined badges over it."""
     size = export_size * 4
-    glyph_size = int(size * item_scale(ability.bulk))
-    glyph = glyph_layer(render_png, glyph_size, scheme["ramp"], scheme.get("blend", PALETTE["blend"]), solid=True)
+    largest = int(size * ITEM_MAX)
+    glyph = glyph_layer(render_png, largest, scheme["ramp"], scheme.get("blend", PALETTE["blend"]), solid=True)
+    coverage = max(float((np.asarray(glyph.getchannel("A")) > 128).mean()), 0.01)
+    glyph_size = min(largest, int(size * item_size(ability.bulk) / coverage ** SHAPE_WEIGHT))
+    glyph = glyph.resize((glyph_size, glyph_size), Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     offset = (size - glyph_size) // 2
     canvas.alpha_composite(glyph, (offset, offset))
