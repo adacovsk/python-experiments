@@ -18,6 +18,8 @@ HERE = Path(__file__).resolve().parent
 STYLE_FILE = HERE / "styles.json"
 
 # What the style lines have learned, for whoever rewords them:
+# - No "tarot card" in any line: it draws the subject as a card, inside a bordered box
+#   under a title. "Occult engraving" keeps the mood without the card.
 # - Describe only what is wanted. These models run without CFG, so negative prompts are
 #   inert, and naming an unwanted thing in the positive prompt ("no circle") tends to
 #   draw it. "Emblem" and "symbol" produce ornate seals that blur into look-alike
@@ -35,8 +37,7 @@ STYLE_FILE = HERE / "styles.json"
 #   so every boar and shark came out robed. The monster line names only a body in its
 #   natural hide and never clothing, which at these settings would draw it.
 # - Items: "flat woodcut print, bold outlines, simplified graphic shapes" drew cartoons
-#   beside the engraved portraits, so items take the portraits' engraving wording, less
-#   "tarot card", which draws a lone object as a card: inside a bordered box under a title. Their
+#   beside the engraved portraits, so items take the portraits' engraving wording. Their
 #   light is soft, not "one hard light against deep shadow": an item is cut out by its
 #   difference from the black background, and a shadowed side would be cut away with it.
 STYLE_KEYS = ("icons", "items", "portraits", "monsters")
