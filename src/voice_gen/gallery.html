@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice review</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f4ef; --card: #fff; --ink: #222; --muted: #6b6b6b; --line: #ddd8cc;
+          --accent: #8a5a00; --ok: #2f7d32; --warn: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #17161a; --card: #222127; --ink: #eee; --muted: #9a98a0;
+          --line: #34323a; --accent: #e0a940; --ok: #7bc67e; --warn: #ef8a80; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom: 1px solid var(--line);
+           padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0 8px 0 0; }
+  nav button, select { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
+           background: var(--card); color: var(--ink); cursor: pointer; }
+  nav button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .model { color: var(--muted); font-size: 13px; margin-left: auto; }
+  main { padding: 16px; max-width: 1100px; margin: 0 auto; }
+  h2 { font-size: 16px; margin: 24px 0 8px; display: flex; gap: 10px; align-items: baseline; }
+  h2 small { color: var(--muted); font-weight: normal; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0;
+          display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; }
+  .text { font-size: 15px; }
+  .meta { color: var(--muted); font-size: 12px; }
+  .state { font-size: 12px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line); white-space: nowrap; }
+  .state.approved, .state.in.game { color: var(--ok); border-color: var(--ok); }
+  .state.refused, .state.stale { color: var(--warn); border-color: var(--warn); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; grid-column: 1 / -1; }
+  .actions button { font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--line);
+                    background: transparent; color: var(--ink); cursor: pointer; }
+  .actions button.primary { border-color: var(--accent); color: var(--accent); }
+  audio { height: 32px; max-width: 100%; }
+  .warn { color: var(--warn); font-size: 13px; }
+  textarea, input[type=text] { font: inherit; width: 100%; padding: 6px; border: 1px solid var(--line); border-radius: 6px;
+                               background: var(--bg); color: var(--ink); }
+  .casting { border-left: 3px solid var(--accent); }
+  .candidates { display: flex; flex-wrap: wrap; gap: 10px; grid-column: 1 / -1; }
+  .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
+  .candidate.chosen { border-color: var(--ok); }
+  .empty { color: var(--muted); padding: 24px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Voice review</h1>
+  <nav id="tabs"></nav>
+  <select id="voice" aria-label="Voice"><option value="">All voices</option></select>
+  <span class="model" id="model"></span>
+</header>
+<main id="main"></main>
+<script>
+const TABS = [
+  ["review", "To review", c => c.state === "review"],
+  ["record", "To record", c => ["missing", "stale", "queued", "rendering", "refused"].includes(c.state)],
+  ["approved", "Approved", c => c.state === "approved"],
+  ["game", "In game", c => c.state === "in game"],
+  ["casting", "Casting", null],
+];
+let tab = localStorageGet("tab") || "review", voiceFilter = localStorageGet("voice") || "", state = null;
+const editing = new Set();
+
+function localStorageGet(k) { try { return localStorage.getItem("voice_gen." + k); } catch { return null; } }
+function localStorageSet(k, v) { try { localStorage.setItem("voice_gen." + k, v); } catch {} }
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const child of children) if (child != null) node.append(child);
+  return node;
+}
+async function post(path, body) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  if (!response.ok) alert(`${path}: ${response.status} ${await response.text()}`);
+  await refresh();
+}
+
+function renderTabs() {
+  const nav = document.getElementById("tabs");
+  nav.replaceChildren(...TABS.map(([id, label, test]) => {
+    const count = test ? state.clips.filter(c => (!voiceFilter || c.voice === voiceFilter) && test(c)).length
+                       : state.voices.filter(v => !v.cast).length;
+    return el("button", {textContent: `${label} (${count})`, ariaPressed: String(tab === id),
+                         onclick: () => { tab = id; localStorageSet("tab", id); render(); }});
+  }));
+  const select = document.getElementById("voice");
+  if (select.options.length === 1) for (const v of state.voices) select.append(el("option", {value: v.voice, textContent: v.voice}));
+  select.value = voiceFilter;
+  document.getElementById("model").textContent = `${state.model.repo}@${state.model.revision.slice(0, 10)}`;
+}
+
+function clipCard(c) {
+  const actions = el("div", {className: "actions"});
+  if (c.url) actions.append(el("audio", {controls: true, preload: "none", src: c.url}));
+  if (c.state === "review") actions.append(el("button", {className: "primary", textContent: "✓ Approve", onclick: () => post("/review", {keys: [c.key], approved: true})}));
+  if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
+  if (["queued"].includes(c.state)) actions.append(el("button", {textContent: "Cancel", onclick: () => post("/queue", {key: c.key, queued: false})}));
+  else if (c.state !== "rendering") actions.append(el("button", {textContent: c.url ? "↻ New take" : "● Record", onclick: () => post("/queue", {key: c.key})}));
+  actions.append(el("button", {textContent: "✎ Direction", onclick: () => { editing.add(c.key); render(); }}));
+  const card = el("div", {className: "card"},
+    el("div", {}, el("div", {className: "text", textContent: c.text}),
+       el("div", {className: "meta", textContent: `${c.line_id} · ${c.roles.join(", ")}${c.direction ? ` · direction: ${c.direction}` : ""}`}),
+       c.cut_off ? el("div", {className: "warn", textContent: "Cut off at the frame budget: take it again."}) : null,
+       c.refusal ? el("div", {className: "warn", textContent: `Refused: ${c.refusal}`}) : null),
+    el("span", {className: `state ${c.state}`, textContent: c.state}),
+    actions);
+  if (editing.has(c.key)) {
+    const input = el("input", {type: "text", value: c.direction, placeholder: "e.g. wary, low voice"});
+    const done = regenerate => { editing.delete(c.key); post("/direction", {key: c.key, text: input.value, regenerate}); };
+    card.append(el("div", {className: "actions"}, input,
+      el("button", {className: "primary", textContent: "Save & new take", onclick: () => done(true)}),
+      el("button", {textContent: "Save", onclick: () => done(false)}),
+      el("button", {textContent: "Cancel", onclick: () => { editing.delete(c.key); render(); }})));
+  }
+  return card;
+}
+
+function castingCard(v) {
+  const description = el("textarea", {rows: 2, value: v.description});
+  const candidates = v.candidates.map(c => el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
+    el("audio", {controls: true, preload: "none", src: c.url}),
+    c.n === v.chosen ? el("span", {className: "meta", textContent: "chosen"})
+      : el("button", {textContent: "✓ Use this voice", onclick: () => {
+          if (v.in_game && !confirm(`${v.voice} already has a voice in the game. Choosing a new one re-records all its lines; the old takes are dropped at export.`)) return;
+          post("/choose", {voice: v.voice, n: c.n}); }})));
+  const flag = v.flag ? el("span", {className: `state ${v.flag}`, textContent: v.flag}) : null;
+  return el("div", {className: "card casting"},
+    el("div", {}, el("strong", {textContent: v.voice}),
+       el("div", {className: "meta", textContent: v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"}),
+       v.refusal ? el("div", {className: "warn", textContent: `Refused: ${v.refusal}`}) : null),
+    flag || el("span"),
+    el("div", {className: "actions"}, description,
+       el("button", {textContent: "Save description", onclick: () => post("/casting", {voice: v.voice, text: description.value})}),
+       el("button", {className: "primary", textContent: "+ 3 candidates", onclick: () => post("/cast", {voice: v.voice, count: 3})})),
+    el("div", {className: "candidates"}, ...candidates));
+}
+
+function render() {
+  if (!state) return;
+  renderTabs();
+  const main = document.getElementById("main");
+  const voices = state.voices.filter(v => !voiceFilter || v.voice === voiceFilter);
+  const blocks = [];
+  if (tab === "casting") {
+    blocks.push(...voices.map(castingCard));
+  } else {
+    const test = TABS.find(t => t[0] === tab)[2];
+    for (const v of voices) {
+      const clips = state.clips.filter(c => c.voice === v.voice && test(c));
+      if (!clips.length) continue;
+      blocks.push(el("h2", {}, v.voice, el("small", {textContent: v.cast ? `${clips.length} line(s)` : "not cast yet: see Casting"})));
+      blocks.push(...clips.map(clipCard));
+    }
+  }
+  main.replaceChildren(...(blocks.length ? blocks : [el("p", {className: "empty", textContent: "Nothing here."})]));
+}
+
+async function refresh() {
+  // Leave the page alone while something is playing or being typed.
+  const busy = [...document.querySelectorAll("audio")].some(a => !a.paused) || editing.size
+    || ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
+  const response = await fetch("/state.json");
+  state = await response.json();
+  if (!busy) render();
+}
+document.getElementById("voice").onchange = e => { voiceFilter = e.target.value; localStorageSet("voice", voiceFilter); render(); };
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

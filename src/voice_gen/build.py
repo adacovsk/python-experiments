@@ -1,0 +1,268 @@
+"""Voice the dialogue of a bevy-rpg checkout with Fish Audio Drama 3, for review in the live gallery.
+
+    pixi run voices --report                  # what is cast, recorded, reviewed, in the game
+    pixi run voices --cast soldier,officer    # three candidate voices each, from their descriptions
+    pixi run voices --sample 10               # a spread of lines across the cast voices
+    pixi run voices --voice soldier --all     # every line still to record in one voice
+    pixi run voices --all                     # every line still to record (resumable)
+    pixi run voices --watch                   # make whatever gets flagged in the live gallery
+    pixi run voices --export                  # hand approved takes to the game's `voice-takes ingest`
+
+The game decides what is recorded: its `voice-takes plan` lists one clip per (voice,
+line), and this build asks for it afresh on every run (plan.py). Each voice is
+**cast** once, by approving one of its design-mode candidates in the gallery; every
+line in that voice is then **cloned** from it, so a character keeps one voice. A
+take is made by the private Drama 3 Space (space.py) on the account's ZeroGPU
+allowance; when that runs out the batch stops, and the same command resumes later.
+
+Nothing reaches the game but approved takes, and only through `--export`, which
+packs them in the game's export layout and runs its ingest. The game's ledger keeps
+their provenance; this working set is a scratchpad.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import time
+import wave
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import plan as plans
+from paths import OUTPUT, REPO, SPACE, TOKEN
+from space import QuotaExhausted, Space, TakeFailed
+from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_json
+
+# Candidate voices made per `--cast` voice, to choose between in the gallery.
+CANDIDATES = 3
+# How long `--watch` waits after the ZeroGPU allowance runs out before asking again.
+WAIT_FOR_QUOTA = 15 * 60
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def pcm_sha256(wav_bytes: bytes) -> str:
+    with wave.open(io.BytesIO(wav_bytes)) as handle:
+        return hashlib.sha256(handle.readframes(handle.getnframes())).hexdigest()
+
+
+class Build:
+    def __init__(self, store: Store, space: Space | None):
+        self.store = store
+        self.space = space
+
+    def need_space(self) -> Space:
+        if self.space is None:
+            self.space = Space(SPACE, TOKEN)
+        return self.space
+
+    def check_model(self, info: dict) -> None:
+        pinned = self.store.plan().model
+        if info["model"] != pinned:
+            raise SystemExit(f"The Space runs {info['model']}, the game pins {pinned}; takes would be refused at ingest.")
+
+    def cast(self, voice: str) -> None:
+        """One more candidate voice for `voice`, speaking that voice's longest line."""
+        current = self.store.plan()
+        lines = [c.text for c in current.clips.values() if c.voice == voice]
+        transcript = max(lines, key=len)
+        description = self.store.description(voice)
+        audio, info = self.need_space().cast(description, transcript, TEMPERATURE, TOP_P)
+        self.check_model(info)
+        n = self.store.next_candidate(voice)
+        base = self.store.out / "cast" / voice / str(n)
+        write_json(base.with_suffix(".json"), {
+            "voice_key": voice, "transcript": transcript, "casting_description": description,
+            "origin": "designed", "sampling": info["sampling"], "model": info["model"],
+            "generated_at": now(), "pcm_sha256": pcm_sha256(audio),
+        })
+        write_atomically(base.with_suffix(".wav"), audio)
+
+    def record(self, clip: plans.Clip) -> bool:
+        """A take of `clip`, cloned from its voice's reference. False when the voice is not cast."""
+        reference = self.store.reference(clip.voice)
+        if reference is None:
+            return False
+        direction = self.store.direction(clip.key)
+        audio, info = self.need_space().clone(reference["wav"], reference["transcript"], clip.text, direction,
+                                              TEMPERATURE, TOP_P)
+        self.check_model(info)
+        self.store.save_take(clip.key, audio, {
+            "voice_key": clip.voice, "line_id": clip.line_id, "text_sha256": clip.text_sha256,
+            "direction": direction, "sampling": info["sampling"], "model": info["model"],
+            "reference_pcm_sha256": reference["pcm_sha256"], "generated_at": now(),
+            "frames": info.get("frames"), "finish_reason": info.get("finish_reason"),
+        })
+        return True
+
+    def drain(self) -> int:
+        """Make everything flagged in the gallery. Returns how many flags were handled."""
+        handled = 0
+        current = self.store.plan()
+        for name in self.store.queue.flagged():
+            claim = self.store.queue.claim(name)
+            if claim is None:
+                continue
+            claimed, request = claim
+            kind, _, rest = name.partition("~")
+            try:
+                if kind == "cast" and rest in current.profiles:
+                    for _ in range(int(request.get("count", 1))):
+                        self.cast(rest)
+                elif kind == "take" and (clip := current.clips.get(rest.replace("~", "/", 1))):
+                    if not self.record(clip):
+                        self.store.queue.refuse(claimed, name, f"cast {clip.voice} first")
+                        continue
+                self.store.queue.done(claimed)
+            except QuotaExhausted:
+                self.store.queue.release(claimed, name)
+                raise
+            except TakeFailed as failure:
+                self.store.queue.refuse(claimed, name, str(failure))
+            handled += 1
+        return handled
+
+
+def report(store: Store) -> None:
+    current = store.plan()
+    states: dict[str, dict[str, int]] = {}
+    for clip in current.clips.values():
+        counts = states.setdefault(clip.voice, {})
+        state = store.state(clip)
+        counts[state] = counts.get(state, 0) + 1
+    for voice in sorted(current.profiles):
+        cast = "cast" if store.reference(voice) else f"not cast ({len(store.candidates(voice))} candidate(s))"
+        counts = ", ".join(f"{n} {s}" for s, n in sorted(states.get(voice, {}).items()))
+        print(f"{voice} ({cast}): {counts}")
+    print(f"{len(current.clips)} clip(s); model {current.model['repo']}@{current.model['revision'][:10]}")
+
+
+def export(store: Store, repo: Path) -> None:
+    """Pack approved takes (and newly approved voices) in the game's export layout and ingest them."""
+    current = store.plan()
+    references, takes, audio = {}, {}, {}
+    recast = False
+    for voice in sorted(current.profiles):
+        reference = store.reference(voice)
+        if reference and reference["record"]:
+            references[voice] = reference["record"]
+            audio[f"references/{voice}.wav"] = reference["wav"].read_bytes()
+            recast |= current.profiles[voice].get("reference") is not None
+    stamps = {}
+    for clip in current.clips.values():
+        if store.state(clip) == "approved":
+            take = store.take(clip.key)
+            takes[clip.key] = {k: v for k, v in take.items() if k not in ("wav", "mtime")}
+            audio[f"audio/{clip.voice}/{clip.line_id}.wav"] = take["wav"].read_bytes()
+            stamps[clip.key] = take["mtime"]
+    if not references and not takes:
+        print("Nothing approved that the game does not already have.")
+        return
+    package = store.out / "exports" / f"voice-takes-{time.strftime('%Y%m%dT%H%M%S')}.zip"
+    package.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("takes.json", json.dumps({"format": plans.FORMAT, "references": references, "takes": takes}, indent=2))
+        for member, data in sorted(audio.items()):
+            archive.writestr(member, data)
+    command = ["pixi", "run", "--manifest-path", str(repo / "pixi.toml"), "voice-takes", "ingest", str(package)]
+    if recast:
+        # A voice approved here replaces one the game already has: its old takes go.
+        command.append("--recast")
+    result = subprocess.run(command, cwd=repo, capture_output=True, text=True)
+    print(result.stdout, end="")
+    if result.returncode != 0:
+        print(result.stderr, end="", file=sys.stderr)
+        raise SystemExit(f"The game refused the export; it is kept at {package}")
+    exported = read_json(store.out / "exported.json")
+    exported.setdefault("takes", {}).update(stamps)
+    write_json(store.out / "exported.json", exported)
+    plans.refresh(repo, store.plan_path)
+    print(f"Ingested {len(references)} voice(s) and {len(takes)} take(s) into {repo}; commit them there.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo", type=Path, default=REPO)
+    parser.add_argument("--out", type=Path, default=OUTPUT)
+    parser.add_argument("--report", action="store_true")
+    parser.add_argument("--cast", type=lambda s: [v for v in s.split(",") if v], default=[])
+    parser.add_argument("--candidates", type=int, default=CANDIDATES)
+    parser.add_argument("--voice", type=lambda s: [v for v in s.split(",") if v], default=[])
+    parser.add_argument("--only", type=lambda s: [v for v in s.split(",") if v], default=[], help="clip keys, <voice>/<line_id>")
+    parser.add_argument("--sample", type=int, default=0)
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--export", action="store_true")
+    args = parser.parse_args()
+
+    store = Store(args.out)
+    current = plans.refresh(args.repo, store.plan_path)
+    build = Build(store, None)
+    unknown = [v for v in args.cast + args.voice if v not in current.profiles]
+    if unknown:
+        raise SystemExit(f"no such voice(s): {', '.join(unknown)} (voices: {', '.join(sorted(current.profiles))})")
+
+    todo = [c for c in current.clips.values() if store.state(c) in ("missing", "stale")
+            and (not args.voice or c.voice in args.voice) and store.reference(c.voice)]
+    if args.only:
+        todo = [current.clips[k] for k in args.only if k in current.clips]
+    elif args.sample:
+        # Round-robin over voices, so a sample hears every cast voice.
+        by_voice: dict[str, list[plans.Clip]] = {}
+        for clip in sorted(todo, key=lambda c: c.key):
+            by_voice.setdefault(clip.voice, []).append(clip)
+        spread = [clips[i] for i in range(max(map(len, by_voice.values()), default=0)) for clips in by_voice.values() if i < len(clips)]
+        todo = spread[:args.sample]
+    elif not args.all:
+        todo = []
+
+    try:
+        for voice in args.cast:
+            for i in range(args.candidates):
+                build.drain()
+                build.cast(voice)
+                print(f"cast {voice}: candidate {i + 1}/{args.candidates}", flush=True)
+        for done, clip in enumerate(todo, start=1):
+            build.drain()  # flags from the gallery first: someone is waiting on those
+            try:
+                build.record(clip)
+                print(f"[{done}/{len(todo)}] {clip.key}", flush=True)
+            except TakeFailed as failure:
+                print(f"[{done}/{len(todo)}] {clip.key}: failed: {failure}", flush=True)
+        if args.watch:
+            while True:
+                try:
+                    if not build.drain():
+                        time.sleep(10)
+                except QuotaExhausted as spent:
+                    # A refused call costs nothing, and the allowance resets on its own
+                    # schedule, so keep asking every quarter hour rather than exit.
+                    print(f"ZeroGPU allowance used up ({spent}); retrying in {WAIT_FOR_QUOTA // 60} min", flush=True)
+                    time.sleep(WAIT_FOR_QUOTA)
+        elif args.cast or todo:
+            build.drain()
+    except QuotaExhausted as spent:
+        print(f"ZeroGPU allowance used up: {spent}\nRe-run the same command once it resets to continue.", flush=True)
+
+    if args.export:
+        export(store, args.repo)
+    report(store)
+    flagged = store.queue.flagged()
+    if flagged:
+        print(f"{len(flagged)} flag(s) waiting; `pixi run voices --watch` makes them.")
+    refused = [p for p in (store.out / "queue").glob("*@refused")]
+    for path in refused:
+        print(f"  refused: {path.name.removesuffix('@refused')}: {path.read_text()}")
+    print("Review: pixi run voices-gallery")
+
+
+if __name__ == "__main__":
+    main()
