@@ -49,6 +49,9 @@ class Ability:
     # An item's grade on the one ladder every graded family climbs (`GRADES`), 1 for the
     # lowest; 0 for an item that comes in one grade only.
     grade: int = 0
+    # An item's Bulk as its record states it (0 negligible, 0.1 light, then whole Bulk),
+    # which the composer scales the picture by; None for a record with none.
+    bulk: float | None = None
     # Shown under the description on the review page and nowhere else: text that may
     # not reach a prompt (the reference's own wording), which the description can.
     notes: str = ""
@@ -355,5 +358,6 @@ def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
             picture=family,
             subject=families[family],
             grade=grade,
+            bulk=record.get("bulk"),
         )
     return items

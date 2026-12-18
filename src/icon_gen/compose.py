@@ -342,11 +342,25 @@ def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Imag
     return canvas.resize((export_size, export_size), Image.Resampling.LANCZOS)
 
 
+# How much of the icon an item's picture fills, by its Bulk. The glyph is cropped to
+# the subject before scaling, so without this a ring fills the frame as fully as a
+# suit of plate. Steps rather than a formula: Bulk is a coarse ladder (negligible,
+# light, 1, 2, 3+), and each rung reads as its own size beside the others.
+ITEM_SCALE = ((0.0, 0.5), (0.1, 0.62), (1.0, 0.76), (2.0, 0.86), (3.0, 0.92))
+
+
+def item_scale(bulk: float | None) -> float:
+    """The fraction of the icon an item of `bulk` fills. A record stating no Bulk
+    (a scroll, a wand) is light."""
+    bulk = 0.1 if bulk is None else bulk
+    return max(scale for floor, scale in ITEM_SCALE if bulk >= floor)
+
+
 def compose_item(ability: Ability, render_png: bytes, export_size: int, scheme: dict) -> Image.Image:
     """An item icon: the picture alone on a transparent background, holes filled, with
     its action cost and grade drawn as outlined badges over it."""
     size = export_size * 4
-    glyph_size = int(size * 0.92)
+    glyph_size = int(size * item_scale(ability.bulk))
     glyph = glyph_layer(render_png, glyph_size, scheme["ramp"], scheme.get("blend", PALETTE["blend"]), solid=True)
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     offset = (size - glyph_size) // 2
