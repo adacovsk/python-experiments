@@ -11,6 +11,7 @@ work and its result shows up on the card, with no worker to start beside it. A
   POST /queue      flag a line for a new take (or un-flag it)
   POST /cast       ask for more candidate voices
   POST /choose     approve a candidate as the voice every line is cloned from
+  POST /discard    delete a candidate that is not the chosen one
   POST /review     approve (or un-approve) takes; only approved takes are exported
   POST /direction  set a line's acting direction, optionally flagging a new take
   POST /casting    rewrite a voice's casting description
@@ -144,7 +145,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = {"/queue": self.post_queue, "/cast": self.post_cast, "/choose": self.post_choose,
-                 "/review": self.post_review, "/direction": self.post_direction, "/casting": self.post_casting}
+                 "/review": self.post_review, "/discard": self.post_discard, "/direction": self.post_direction, "/casting": self.post_casting}
         handler = route.get(self.path.split("?", 1)[0])
         if handler is None:
             self.send_error(404)
@@ -177,6 +178,17 @@ class Handler(SimpleHTTPRequestHandler):
         chosen = read_json(self.store.out / "chosen.json")
         chosen[voice] = n
         write_json(self.store.out / "chosen.json", chosen)
+        self.send_json({})
+
+    def post_discard(self, body: dict, voice: str, _key: str) -> None:
+        n = int(body.get("n", 0))
+        if not any(c["n"] == n for c in self.store.candidates(voice)):
+            self.send_error(400, "no such candidate")
+            return
+        if read_json(self.store.out / "chosen.json").get(voice) == n:
+            self.send_error(400, "that candidate is the chosen voice; choose another first")
+            return
+        self.store.discard_candidate(voice, n)
         self.send_json({})
 
     def post_review(self, body: dict, _voice: str, _key: str) -> None:
