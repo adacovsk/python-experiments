@@ -42,6 +42,9 @@
   .candidate.chosen { border-color: var(--ok); }
   .empty { color: var(--muted); padding: 24px 0; }
 .more { display:block; margin:16px auto; }
+input.direction { display:block; width:100%; box-sizing:border-box; margin-top:4px; font:inherit; font-size:13px;
+                  padding:3px 6px; border-radius:6px; border:1px solid var(--line); background:transparent; color:inherit; }
+input.direction:placeholder-shown { opacity:.6; }
 </style>
 </head>
 <body>
@@ -72,7 +75,6 @@ let scopeFilter = localStorageGet("scope") || "";
 const facet = Object.fromEntries(FACETS.map(f => [f, localStorageGet(f) || ""]));
 const voiceShown = v => FACETS.every(f => !facet[f] || v[f] === facet[f]);
 const shown = c => voiceShown(voiceByKey[c.voice]) && (!scopeFilter || c.scope === scopeFilter);
-const editing = new Set();
 
 function localStorageGet(k) { try { return localStorage.getItem("voice_gen." + k); } catch { return null; } }
 function localStorageSet(k, v) { try { localStorage.setItem("voice_gen." + k, v); } catch {} }
@@ -112,22 +114,20 @@ function clipCard(c) {
   if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
   if (["queued"].includes(c.state)) actions.append(el("button", {textContent: "Cancel", onclick: () => post("/queue", {key: c.key, queued: false})}));
   else if (c.state !== "rendering") actions.append(el("button", {textContent: c.url ? "↻ New take" : "● Record", onclick: () => post("/queue", {key: c.key})}));
-  actions.append(el("button", {textContent: "✎ Direction", onclick: () => { editing.add(c.key); render(); }}));
+  // Always in view and saved as it is left (Enter or clicking away), so writing a
+  // direction is typing, not opening an editor. A new take uses whatever is saved.
+  const direction = el("input", {type: "text", className: "direction", value: c.direction,
+                                 placeholder: "direction, e.g. wary, low voice", ariaLabel: "Direction"});
+  direction.onkeydown = e => { if (e.key === "Enter") direction.blur(); if (e.key === "Escape") { direction.value = c.direction; direction.blur(); } };
+  direction.onchange = () => post("/direction", {key: c.key, text: direction.value, regenerate: false});
   const card = el("div", {className: "card"},
     el("div", {}, el("div", {className: "text", textContent: c.text}),
-       el("div", {className: "meta", textContent: `${c.scope === "campaign" ? "campaign · " : ""}${c.line_id} · ${c.roles.join(", ")}${c.direction ? ` · direction: ${c.direction}` : ""}`}),
+       el("div", {className: "meta", textContent: `${c.scope === "campaign" ? "campaign · " : ""}${c.line_id} · ${c.roles.join(", ")}`}),
+       direction,
        c.cut_off ? el("div", {className: "warn", textContent: "Cut off at the frame budget: take it again."}) : null,
        c.refusal ? el("div", {className: "warn", textContent: `Refused: ${c.refusal}`}) : null),
     el("span", {className: `state ${c.state}`, textContent: c.state}),
     actions);
-  if (editing.has(c.key)) {
-    const input = el("input", {type: "text", value: c.direction, placeholder: "e.g. wary, low voice"});
-    const done = regenerate => { editing.delete(c.key); post("/direction", {key: c.key, text: input.value, regenerate}); };
-    card.append(el("div", {className: "actions"}, input,
-      el("button", {className: "primary", textContent: "Save & new take", onclick: () => done(true)}),
-      el("button", {textContent: "Save", onclick: () => done(false)}),
-      el("button", {textContent: "Cancel", onclick: () => { editing.delete(c.key); render(); }})));
-  }
   return card;
 }
 
@@ -186,7 +186,7 @@ function render() {
 
 async function refresh() {
   // Leave the page alone while something is playing or being typed.
-  const busy = [...document.querySelectorAll("audio")].some(a => !a.paused) || editing.size
+  const busy = [...document.querySelectorAll("audio")].some(a => !a.paused)
     || ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
   const response = await fetch("/state.json");
   state = await response.json();
