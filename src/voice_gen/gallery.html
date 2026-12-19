@@ -149,11 +149,11 @@ function clipCard(c) {
 // is happening until they arrive rather than looking as if the click did nothing.
 function castButton(v) {
   const busy = {queued: "Waiting to cast…", rendering: "Casting…"}[v.flag];
-  const button = el("button", {className: "primary", textContent: busy || "+ 3 candidates", disabled: !!busy});
+  const button = el("button", {className: "primary", textContent: busy || "+ 1 candidate", disabled: !!busy});
   button.onclick = () => {
     button.disabled = true;
     button.textContent = "Waiting to cast…";
-    post("/cast", {voice: v.voice, count: 3});
+    post("/cast", {voice: v.voice, count: 1});
   };
   return button;
 }
