@@ -7,7 +7,7 @@ every poll, so takes appear as they are made.
 The server records what the page asks for itself (Recorder): a click queues the
 work and its result shows up on the card, with no worker to start beside it. A
 `voices --all` batch claims from the same queue, so the two never repeat a take.
-With `--auto` it also voices everything unattended whenever the queue is empty
+With `--auto` it also casts every voice and records the lines of chosen voices, unattended, whenever the queue is empty
 (Build.auto_step), and asks the game for a fresh plan once a day.
 
   POST /queue      flag a line for a new take (or un-flag it)
@@ -259,7 +259,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=OUTPUT)
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--auto", action="store_true",
-                        help="when nothing is queued, cast, approve and record everything still to do")
+                        help="when nothing is queued, cast every voice and record the lines of chosen ones")
     args = parser.parse_args()
     store = Store(args.out)
     if not store.plan_path.exists():
