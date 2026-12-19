@@ -172,6 +172,19 @@ ramp = [[28, 22, 16], [96, 78, 56], [180, 156, 116], [222, 206, 170], [246, 238,
 words = "dark wood, polished bone and pale silver"
 ramp = [[22, 17, 14], [78, 62, 50], [156, 136, 116], [206, 196, 182], [238, 236, 230]]
 
+# A series (concepts_series.json) can step through a gradient instead of each member
+# taking its own palette: step i of n takes i/(n-1) of the way from `from` to `to`,
+# so the steps read as one ladder. Composition only: the prompt keeps each member's
+# own palette words, so the series stays one picture painted from one seed.
+# `frameless` composes it like an item, with no frame, to sit over a token or portrait.
+[series.detection]
+# observed -> concealed -> hidden -> undetected -> unnoticed: from lit and exposed to
+# dim and out of sight.
+from = [[30, 20, 10], [120, 84, 36], [214, 168, 82], [240, 214, 146], [252, 244, 214]]
+to = [[8, 8, 18], [26, 26, 58], [58, 58, 116], [104, 104, 168], [150, 150, 200]]
+blend = 0.8
+frameless = true
+
 [frame]
 Spell = "circle"
 "Focus Spell" = "octagon"

@@ -45,7 +45,7 @@ import abilities as ability_data
 import gallery
 import portraits
 import prompts
-from compose import PALETTE, compose, compose_portrait
+from compose import PALETTE, SERIES_FILE, compose, compose_portrait
 from paths import OUTPUT, REPO
 from render import MODELS, CloudflareRenderer, PromptRefused, QuotaExhausted, Renderer
 from unique import collisions, fingerprint
@@ -69,10 +69,6 @@ PORTRAITS = ("players", "npcs", "monsters")
 def default_size(records: str) -> int:
     """128 keeps an icon sharp to 250% UI scale; a portrait is shown larger."""
     return 256 if records in PORTRAITS else 128
-# Pictures meant to read as steps of one image (seen, hidden, undetected...): each
-# list in concepts_series.json, `{records: {series: [keys]}}`, is painted from one
-# seed, so its near-identical concept lines come out as the same composition.
-SERIES_FILE = HERE / "concepts_series.json"
 # A portrait whose outer ring is mostly this bright was painted on paper or inside a
 # drawn mat, usually with a caption, instead of on the black backdrop; it is painted
 # again, this many times at most, and the darkest-edged try is kept.

@@ -19,6 +19,7 @@ Composed at 4x the export size and downscaled once, for clean antialiasing.
 """
 from __future__ import annotations
 
+import functools
 import io
 import json
 import math
@@ -32,6 +33,10 @@ from abilities import ITEM_KINDS, Ability
 
 HERE = Path(__file__).resolve().parent
 PALETTE = tomllib.loads((HERE / "palette.toml").read_text())
+# Pictures meant to read as steps of one image (seen, hidden, undetected...): each
+# list in concepts_series.json, `{records: {series: [keys]}}`, is painted from one
+# seed, so its near-identical concept lines come out as the same composition.
+SERIES_FILE = HERE / "concepts_series.json"
 
 BACKGROUND = (16, 16, 22, 255)
 RIM = (176, 168, 152, 255)
@@ -66,8 +71,39 @@ def look(ability: Ability) -> tuple:
     """Everything an icon is composed from except its grade: records with the same look
     differ only by their grade stars, so one review covers them all. Keep it in step
     with what `compose` reads."""
-    return (ability.picture or ability.key, json.dumps(palette(ability), sort_keys=True),
+    return (ability.picture or ability.key, json.dumps(scheme(ability), sort_keys=True),
             ability.bulk, ability.actions, ability.area, ability.kind in ITEM_KINDS)
+
+
+@functools.lru_cache(maxsize=1)
+def _series_steps(stamp: int) -> dict[str, tuple[str, int, int]]:
+    data = json.loads(SERIES_FILE.read_text()) if stamp else {}
+    return {key: (name, i, len(keys)) for series in data.values() for name, keys in series.items()
+            for i, key in enumerate(keys)}
+
+
+def series_step(key: str) -> tuple[str, int, int] | None:
+    """The series `key` is a step of, its place in it and the series' length. Read
+    fresh, keyed on the file's mtime: series are edited while builds run."""
+    stamp = SERIES_FILE.stat().st_mtime_ns if SERIES_FILE.exists() else 0
+    return _series_steps(stamp).get(key)
+
+
+def scheme(ability: Ability) -> dict:
+    """The palette an icon is composed in: `palette`, except along a series that
+    palette.toml gives a gradient (`[series.<name>]`), where each step takes its
+    share of the way from the `from` ramp to the `to` ramp. The prompt keeps asking
+    for `palette`'s words, so a series stays one composition painted from one seed."""
+    base = palette(ability)
+    step = series_step(ability.key)
+    gradient = PALETTE.get("series", {}).get(step[0]) if step else None
+    if not gradient:
+        return base
+    _, i, n = step
+    t = i / (n - 1) if n > 1 else 0.0
+    ramp = [[round(a + (b - a) * t) for a, b in zip(lo, hi)] for lo, hi in zip(gradient["from"], gradient["to"])]
+    return {**base, "ramp": ramp, "blend": gradient.get("blend", base.get("blend", PALETTE["blend"])),
+            "frameless": gradient.get("frameless", False)}
 
 
 def gradient_map(rgb: np.ndarray, ramp: list[list[int]], blend: float) -> np.ndarray:
@@ -328,16 +364,16 @@ def compose(ability: Ability, render_png: bytes, export_size: int) -> Image.Imag
     inset = size * 0.02
     shape = PALETTE["frame"].get(ability.kind, "rounded")
     mask = frame_mask(shape, size, inset)
-    scheme = palette(ability)
-    colour = tuple(scheme["ramp"][len(scheme["ramp"]) // 2])
+    colours = scheme(ability)
+    colour = tuple(colours["ramp"][len(colours["ramp"]) // 2])
 
-    if is_item(ability):
-        return compose_item(ability, render_png, export_size, scheme)
+    if is_item(ability) or colours.get("frameless"):
+        return compose_bare(ability, render_png, export_size, colours)
 
     canvas = fill(size, mask)
 
     glyph_size = int(size * 0.84)
-    glyph = glyph_layer(render_png, glyph_size, scheme["ramp"], scheme.get("blend", PALETTE["blend"]))
+    glyph = glyph_layer(render_png, glyph_size, colours["ramp"], colours.get("blend", PALETTE["blend"]))
     layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     offset = (size - glyph_size) // 2
     layer.paste(glyph, (offset, offset))
@@ -372,16 +408,20 @@ def item_size(bulk: float | None) -> float:
     return max(size for floor, size in ITEM_SIZE if bulk >= floor)
 
 
-def compose_item(ability: Ability, render_png: bytes, export_size: int, scheme: dict) -> Image.Image:
-    """An item icon: the picture alone on a transparent background, holes filled, sized
-    by its Bulk and shape (`ITEM_SIZE`, `SHAPE_WEIGHT`), with its action cost and grade
-    drawn as outlined badges over it."""
+def compose_bare(ability: Ability, render_png: bytes, export_size: int, colours: dict) -> Image.Image:
+    """An icon with no frame: the picture alone on a transparent background, holes
+    filled, with its action cost and grade drawn as outlined badges over it. Items, and
+    a series whose gradient asks for it (an overlay over a token or portrait). An item
+    is sized by its Bulk and shape (`ITEM_SIZE`, `SHAPE_WEIGHT`); anything else fills
+    the icon."""
     size = export_size * 4
     largest = int(size * ITEM_MAX)
-    glyph = glyph_layer(render_png, largest, scheme["ramp"], scheme.get("blend", PALETTE["blend"]), solid=True)
-    coverage = max(float((np.asarray(glyph.getchannel("A")) > 128).mean()), 0.01)
-    glyph_size = min(largest, int(size * item_size(ability.bulk) / coverage ** SHAPE_WEIGHT))
-    glyph = glyph.resize((glyph_size, glyph_size), Image.Resampling.LANCZOS)
+    glyph = glyph_layer(render_png, largest, colours["ramp"], colours.get("blend", PALETTE["blend"]), solid=True)
+    glyph_size = largest
+    if is_item(ability):
+        coverage = max(float((np.asarray(glyph.getchannel("A")) > 128).mean()), 0.01)
+        glyph_size = min(largest, int(size * item_size(ability.bulk) / coverage ** SHAPE_WEIGHT))
+        glyph = glyph.resize((glyph_size, glyph_size), Image.Resampling.LANCZOS)
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     offset = (size - glyph_size) // 2
     canvas.alpha_composite(glyph, (offset, offset))
