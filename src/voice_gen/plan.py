@@ -18,6 +18,8 @@ from pathlib import Path
 # The game's plan / export layout version (`voice_studio_core.FORMAT`).
 FORMAT = 1
 MODEL_REPO = "fishaudio/drama-3"
+GENERIC = "generic"
+SCOPES = (GENERIC, "campaign")
 
 
 @dataclass(frozen=True)
@@ -29,10 +31,17 @@ class Clip:
     # missing / stale / current, as the game's ledger sees it.
     status: str
     roles: tuple[str, ...]
+    # "generic" (any world plays it) or "campaign" (one authored campaign does).
+    scope: str
 
     @property
     def key(self) -> str:
         return f"{self.voice}/{self.line_id}"
+
+    @property
+    def order(self) -> tuple[bool, str]:
+        """Generic lines first: every playthrough hears them, a campaign line only its campaign."""
+        return (self.scope != GENERIC, self.key)
 
 
 @dataclass
@@ -65,6 +74,6 @@ def read(path: Path) -> Plan:
             raise ValueError(f"{path}: plan format {document.get('format')!r}, this voice_gen reads {FORMAT}")
         references = {Path(n).stem: archive.read(n) for n in archive.namelist()
                       if n.startswith("references/") and n.endswith(".flac")}
-    clips = [Clip(c["voice_key"], c["line_id"], c["text"], c["text_sha256"], c["status"], tuple(c["roles"]))
+    clips = [Clip(c["voice_key"], c["line_id"], c["text"], c["text_sha256"], c["status"], tuple(c["roles"]), c["scope"])
              for c in document["clips"]]
     return Plan(document["model"], document["profiles"], {c.key: c for c in clips}, references)

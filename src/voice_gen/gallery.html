@@ -48,6 +48,7 @@
   <h1>Voice review</h1>
   <nav id="tabs"></nav>
   <select id="voice" aria-label="Voice"><option value="">All voices</option></select>
+  <select id="scope" aria-label="Lines"><option value="">All lines</option><option value="generic">Generic lines</option><option value="campaign">Campaign lines</option></select>
   <span class="model" id="model"></span>
 </header>
 <main id="main"></main>
@@ -60,6 +61,8 @@ const TABS = [
   ["casting", "Casting", null],
 ];
 let tab = localStorageGet("tab") || "review", voiceFilter = localStorageGet("voice") || "", state = null;
+let scopeFilter = localStorageGet("scope") || "";
+const shown = c => (!voiceFilter || c.voice === voiceFilter) && (!scopeFilter || c.scope === scopeFilter);
 const editing = new Set();
 
 function localStorageGet(k) { try { return localStorage.getItem("voice_gen." + k); } catch { return null; } }
@@ -78,7 +81,7 @@ async function post(path, body) {
 function renderTabs() {
   const nav = document.getElementById("tabs");
   nav.replaceChildren(...TABS.map(([id, label, test]) => {
-    const count = test ? state.clips.filter(c => (!voiceFilter || c.voice === voiceFilter) && test(c)).length
+    const count = test ? state.clips.filter(c => shown(c) && test(c)).length
                        : state.voices.filter(v => !v.cast).length;
     return el("button", {textContent: `${label} (${count})`, ariaPressed: String(tab === id),
                          onclick: () => { tab = id; localStorageSet("tab", id); render(); }});
@@ -86,6 +89,7 @@ function renderTabs() {
   const select = document.getElementById("voice");
   if (select.options.length === 1) for (const v of state.voices) select.append(el("option", {value: v.voice, textContent: v.voice}));
   select.value = voiceFilter;
+  document.getElementById("scope").value = scopeFilter;
   document.getElementById("model").textContent = `${state.model.repo}@${state.model.revision.slice(0, 10)}`;
 }
 
@@ -99,7 +103,7 @@ function clipCard(c) {
   actions.append(el("button", {textContent: "✎ Direction", onclick: () => { editing.add(c.key); render(); }}));
   const card = el("div", {className: "card"},
     el("div", {}, el("div", {className: "text", textContent: c.text}),
-       el("div", {className: "meta", textContent: `${c.line_id} · ${c.roles.join(", ")}${c.direction ? ` · direction: ${c.direction}` : ""}`}),
+       el("div", {className: "meta", textContent: `${c.scope === "campaign" ? "campaign · " : ""}${c.line_id} · ${c.roles.join(", ")}${c.direction ? ` · direction: ${c.direction}` : ""}`}),
        c.cut_off ? el("div", {className: "warn", textContent: "Cut off at the frame budget: take it again."}) : null,
        c.refusal ? el("div", {className: "warn", textContent: `Refused: ${c.refusal}`}) : null),
     el("span", {className: `state ${c.state}`, textContent: c.state}),
@@ -146,7 +150,8 @@ function render() {
   } else {
     const test = TABS.find(t => t[0] === tab)[2];
     for (const v of voices) {
-      const clips = state.clips.filter(c => c.voice === v.voice && test(c));
+      // The server lists generic lines first.
+      const clips = state.clips.filter(c => c.voice === v.voice && shown(c) && test(c));
       if (!clips.length) continue;
       blocks.push(el("h2", {}, v.voice, el("small", {textContent: v.cast ? `${clips.length} line(s)` : "not cast yet: see Casting"})));
       blocks.push(...clips.map(clipCard));
@@ -164,6 +169,7 @@ async function refresh() {
   if (!busy) render();
 }
 document.getElementById("voice").onchange = e => { voiceFilter = e.target.value; localStorageSet("voice", voiceFilter); render(); };
+document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; localStorageSet("scope", scopeFilter); render(); };
 refresh();
 setInterval(refresh, 5000);
 </script>

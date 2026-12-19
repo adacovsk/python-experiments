@@ -62,7 +62,8 @@ Spoken dialogue for a [bevy-rpg](https://github.com/adacovsk/bevy-rpg) checkout,
 ```bash
 pixi run voices --report                 # cast / recorded / approved / in the game, per voice
 pixi run voices --cast soldier           # three candidate voices
-pixi run voices --voice soldier --all    # every line still to record in one voice (resumable)
+pixi run voices --voice soldier --all    # every line still to record in one voice, generic lines first (resumable)
+pixi run voices --all --scope generic    # only the lines any world plays, not campaign-specific ones
 pixi run voices --watch                  # make whatever gets flagged in the gallery
 pixi run voices-gallery                  # live review page on http://127.0.0.1:8766/
 pixi run voices --export                 # approved takes -> the game's `voice-takes ingest`

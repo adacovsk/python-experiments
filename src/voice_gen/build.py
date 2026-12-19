@@ -70,10 +70,10 @@ class Build:
             raise SystemExit(f"The Space runs {info['model']}, the game pins {pinned}; takes would be refused at ingest.")
 
     def cast(self, voice: str) -> None:
-        """One more candidate voice for `voice`, speaking that voice's longest line."""
+        """One more candidate voice for `voice`, speaking its longest line, generic if it has any."""
         current = self.store.plan()
-        lines = [c.text for c in current.clips.values() if c.voice == voice]
-        transcript = max(lines, key=len)
+        clips = [c for c in current.clips.values() if c.voice == voice]
+        transcript = max(clips, key=lambda c: (c.scope == plans.GENERIC, len(c.text))).text
         description = self.store.description(voice)
         audio, info = self.need_space().cast(description, transcript, TEMPERATURE, TOP_P)
         self.check_model(info)
@@ -199,6 +199,7 @@ def main() -> None:
     parser.add_argument("--only", type=lambda s: [v for v in s.split(",") if v], default=[], help="clip keys, <voice>/<line_id>")
     parser.add_argument("--sample", type=int, default=0)
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--scope", choices=plans.SCOPES, help="only lines of this scope (default: both, generic first)")
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--export", action="store_true")
     args = parser.parse_args()
@@ -211,13 +212,15 @@ def main() -> None:
         raise SystemExit(f"no such voice(s): {', '.join(unknown)} (voices: {', '.join(sorted(current.profiles))})")
 
     todo = [c for c in current.clips.values() if store.state(c) in ("missing", "stale")
-            and (not args.voice or c.voice in args.voice) and store.reference(c.voice)]
+            and (not args.voice or c.voice in args.voice) and (not args.scope or c.scope == args.scope)
+            and store.reference(c.voice)]
+    todo.sort(key=lambda c: c.order)
     if args.only:
         todo = [current.clips[k] for k in args.only if k in current.clips]
     elif args.sample:
         # Round-robin over voices, so a sample hears every cast voice.
         by_voice: dict[str, list[plans.Clip]] = {}
-        for clip in sorted(todo, key=lambda c: c.key):
+        for clip in todo:
             by_voice.setdefault(clip.voice, []).append(clip)
         spread = [clips[i] for i in range(max(map(len, by_voice.values()), default=0)) for clips in by_voice.values() if i < len(clips)]
         todo = spread[:args.sample]

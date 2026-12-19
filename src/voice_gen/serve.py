@@ -61,10 +61,10 @@ class Handler(SimpleHTTPRequestHandler):
                                for c in self.store.candidates(voice)],
             })
         clips = []
-        for clip in sorted(plan.clips.values(), key=lambda c: c.key):
+        for clip in sorted(plan.clips.values(), key=lambda c: c.order):
             take = self.store.take(clip.key)
             clips.append({
-                "key": clip.key, "voice": clip.voice, "line_id": clip.line_id, "text": clip.text,
+                "key": clip.key, "voice": clip.voice, "line_id": clip.line_id, "text": clip.text, "scope": clip.scope,
                 "roles": clip.roles, "state": self.store.state(clip), "direction": self.store.direction(clip.key),
                 "refusal": self.store.queue.refusal(Queue.take(clip.key)),
                 "url": self.url(take["wav"], take["mtime"]) if take else None,
