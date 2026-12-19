@@ -168,7 +168,10 @@ function castingCard(v) {
           el("button", {textContent: "✓ Use this voice", onclick: () => {
             if (v.in_game && !confirm(`${v.voice} already has a voice in the game. Choosing a new one re-records all its lines; the old takes are dropped at export.`)) return;
             post("/choose", {voice: v.voice, n: c.n}); }}),
-          el("button", {textContent: "✕ Delete", onclick: () => post("/discard", {voice: v.voice, n: c.n})}))));
+          el("button", {textContent: "✕ Delete", onclick: e => {
+            // Gone at once: the page does not redraw while audio plays.
+            e.target.closest(".candidate").remove();
+            post("/discard", {voice: v.voice, n: c.n}); }}))));
   const flag = v.flag ? el("span", {className: `state ${v.flag}`, textContent: v.flag}) : null;
   return el("div", {className: "card casting"},
     el("div", {}, el("strong", {textContent: v.voice}),
