@@ -47,13 +47,14 @@ class Handler(SimpleHTTPRequestHandler):
         plan = self.store.plan()
         chosen = read_json(self.store.out / "chosen.json")
         voices = []
-        for voice in sorted(plan.profiles):
+        for voice in sorted(plan.voices):
             reference = self.store.reference(voice)
+            parts = plan.voices[voice]
             voices.append({
-                "voice": voice,
+                "voice": voice, "profile": parts["profile"], "ancestry": parts["ancestry"], "sex": parts["sex"],
                 "description": self.store.description(voice),
                 "cast": reference is not None,
-                "in_game": plan.profiles[voice].get("reference") is not None,
+                "in_game": plan.voices[voice].get("reference") is not None,
                 "chosen": chosen.get(voice),
                 "flag": self.store.queue.state(Queue.cast(voice)),
                 "refusal": self.store.queue.refusal(Queue.cast(voice)),
@@ -61,12 +62,16 @@ class Handler(SimpleHTTPRequestHandler):
                                for c in self.store.candidates(voice)],
             })
         clips = []
+        # Read once: per clip it would be a file read or a directory glob for each of
+        # thousands of clips.
+        directions = read_json(self.store.out / "directions.json")
+        flags = self.store.queue.states()
         for clip in sorted(plan.clips.values(), key=lambda c: c.order):
             take = self.store.take(clip.key)
             clips.append({
                 "key": clip.key, "voice": clip.voice, "line_id": clip.line_id, "text": clip.text, "scope": clip.scope,
-                "roles": clip.roles, "state": self.store.state(clip), "direction": self.store.direction(clip.key),
-                "refusal": self.store.queue.refusal(Queue.take(clip.key)),
+                "roles": clip.roles, "state": (state := self.store.state(clip, flags)), "direction": directions.get(clip.key, ""),
+                "refusal": self.store.queue.refusal(Queue.take(clip.key)) if state == "refused" else "",
                 "url": self.url(take["wav"], take["mtime"]) if take else None,
                 "cut_off": bool(take and take.get("finish_reason") == TRUNCATED),
             })
@@ -107,7 +112,7 @@ class Handler(SimpleHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 2) or b"{}")
         plan = self.store.plan()
         voice, key = str(body.get("voice", "")), str(body.get("key", ""))
-        if (voice and voice not in plan.profiles) or (key and key not in plan.clips):
+        if (voice and voice not in plan.voices) or (key and key not in plan.clips):
             self.send_error(400, "unknown voice or clip")
             return
         with LOCK:

@@ -55,14 +55,14 @@ Renders and review marks live in `$ICON_GEN_OUT` (pixi.toml; `~/.local/share/ico
 ### 🎙️ [voice_gen/](src/voice_gen/)
 Spoken dialogue for a [bevy-rpg](https://github.com/adacovsk/bevy-rpg) checkout, performed by [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3) in a private Hugging Face Space on ZeroGPU, reviewed in a live local gallery like the icons':
 - **Plan** — the game decides what is recorded: its `pixi run voice-takes plan` lists one clip per (voice, line), asked for afresh on every run
-- **Casting** — each voice profile is cast once: design mode invents candidates from the profile's description, one is chosen in the gallery, and every line in that voice is cloned from it, so a character keeps one voice
+- **Casting** — a voice is a role profile in one ancestry's accent and one sex (`soldier.dwarf.female`); each is cast once: design mode invents candidates from the profile's description, one is chosen in the gallery, and every line in that voice is cloned from it, so a character keeps one voice
 - **Takes** — lines cloned from the chosen voice, with an optional acting direction per line; a take cut off at its frame budget is marked
 - **Review** — listen, ↻ new take, ✓ approve, ✎ direction; a regenerated take comes back up for review on its own
 
 ```bash
 pixi run voices --report                 # cast / recorded / approved / in the game, per voice
-pixi run voices --cast soldier           # three candidate voices
-pixi run voices --voice soldier --all    # every line still to record in one voice, generic lines first (resumable)
+pixi run voices --cast 'soldier.dwarf.*' # three candidates for each matching voice
+pixi run voices --voice '*.dwarf.*' --all  # every line still to record in matching voices, generic lines first (resumable)
 pixi run voices --all --scope generic    # only the lines any world plays, not campaign-specific ones
 pixi run voices --watch                  # make whatever gets flagged in the gallery
 pixi run voices-gallery                  # live review page on http://127.0.0.1:8766/

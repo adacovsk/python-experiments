@@ -88,13 +88,22 @@ class Queue:
 
     def state(self, name: str) -> str | None:
         """queued / rendering / refused, or None when nothing is asked of it."""
-        if (self.directory / name).exists():
-            return "queued"
-        if (self.directory / f"{name}@refused").exists():
-            return "refused"
-        if any(p for p in self.directory.glob(f"{name}@*") if p.name.rpartition("@")[2].isdigit()):
-            return "rendering"
-        return None
+        return self.states().get(name)
+
+    def states(self) -> dict[str, str]:
+        """Every flagged name's state from one listing of the queue. A caller asking about
+        thousands of clips reads this once rather than globbing per clip."""
+        rank = {"queued": 0, "refused": 1, "rendering": 2}
+        found: dict[str, str] = {}
+        for path in self.directory.iterdir():
+            if path.name.startswith("."):
+                continue
+            name, at, suffix = path.name.rpartition("@")
+            state = "queued" if not at else "refused" if suffix == "refused" else "rendering" if suffix.isdigit() else None
+            name = name if at else path.name
+            if state and (name not in found or rank[state] < rank[found[name]]):
+                found[name] = state
+        return found
 
     def refusal(self, name: str) -> str:
         path = self.directory / f"{name}@refused"
@@ -161,7 +170,7 @@ class Store:
     # Voices -----------------------------------------------------------------------------
 
     def description(self, voice: str) -> str:
-        return read_json(self.out / "casting.json").get(voice) or self.plan().profiles[voice]["casting_description"]
+        return read_json(self.out / "casting.json").get(voice) or self.plan().voices[voice]["casting_description"]
 
     def candidates(self, voice: str) -> list[dict]:
         """Every candidate voice for `voice`, oldest first, each its record plus `n`, `wav`, `mtime`."""
@@ -186,7 +195,7 @@ class Store:
         the game's own. `{wav, transcript, pcm_sha256, record}`; `record` is the reference
         record to export, None when the game already has it."""
         chosen = self.chosen(voice)
-        game = self.plan().profiles.get(voice, {}).get("reference")
+        game = self.plan().voices.get(voice, {}).get("reference")
         if chosen and (game is None or chosen["pcm_sha256"] != game["pcm_sha256"]):
             record = {k: chosen[k] for k in ("voice_key", "transcript", "casting_description", "origin", "sampling",
                                              "model", "generated_at", "pcm_sha256")}
@@ -222,16 +231,17 @@ class Store:
     def direction(self, clip_key: str) -> str:
         return read_json(self.out / "directions.json").get(clip_key, "")
 
-    def state(self, clip: plans.Clip) -> str:
+    def state(self, clip: plans.Clip, flags: dict[str, str] | None = None) -> str:
         """Where a clip stands: queued / rendering / refused / missing / stale / review /
-        approved / in game."""
-        flag = self.queue.state(Queue.take(clip.key))
+        approved / in game. `flags` is `Queue.states()`, read once by a caller asking
+        about many clips."""
+        flag = (self.queue.states() if flags is None else flags).get(Queue.take(clip.key))
         if flag:
             return flag
         take = self.take(clip.key)
-        exported = read_json(self.out / "exported.json").get("takes", {})
         if take is None:
             return "in game" if clip.status == "current" else "missing"
+        exported = read_json(self.out / "exported.json").get("takes", {})
         reference = self.reference(clip.voice)
         if take["text_sha256"] != clip.text_sha256 or reference is None or take["reference_pcm_sha256"] != reference["pcm_sha256"]:
             return "in game" if clip.status == "current" else "stale"

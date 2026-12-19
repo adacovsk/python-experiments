@@ -41,13 +41,16 @@
   .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
   .candidate.chosen { border-color: var(--ok); }
   .empty { color: var(--muted); padding: 24px 0; }
+.more { display:block; margin:16px auto; }
 </style>
 </head>
 <body>
 <header>
   <h1>Voice review</h1>
   <nav id="tabs"></nav>
-  <select id="voice" aria-label="Voice"><option value="">All voices</option></select>
+  <select id="profile" aria-label="Role"><option value="">All roles</option></select>
+  <select id="ancestry" aria-label="Ancestry"><option value="">All ancestries</option></select>
+  <select id="sex" aria-label="Sex"><option value="">Both sexes</option></select>
   <select id="scope" aria-label="Lines"><option value="">All lines</option><option value="generic">Generic lines</option><option value="campaign">Campaign lines</option></select>
   <span class="model" id="model"></span>
 </header>
@@ -60,9 +63,15 @@ const TABS = [
   ["game", "In game", c => c.state === "in game"],
   ["casting", "Casting", null],
 ];
-let tab = localStorageGet("tab") || "review", voiceFilter = localStorageGet("voice") || "", state = null;
+// A voice is <profile>.<ancestry>.<sex>: one filter per part, so 288 voices stay navigable.
+const FACETS = ["profile", "ancestry", "sex"];
+// Cards rendered per tab before "Show more": thousands of clips would stall the page.
+const PAGE = 100;
+let tab = localStorageGet("tab") || "review", state = null, voiceByKey = {}, limit = PAGE;
 let scopeFilter = localStorageGet("scope") || "";
-const shown = c => (!voiceFilter || c.voice === voiceFilter) && (!scopeFilter || c.scope === scopeFilter);
+const facet = Object.fromEntries(FACETS.map(f => [f, localStorageGet(f) || ""]));
+const voiceShown = v => FACETS.every(f => !facet[f] || v[f] === facet[f]);
+const shown = c => voiceShown(voiceByKey[c.voice]) && (!scopeFilter || c.scope === scopeFilter);
 const editing = new Set();
 
 function localStorageGet(k) { try { return localStorage.getItem("voice_gen." + k); } catch { return null; } }
@@ -82,13 +91,16 @@ function renderTabs() {
   const nav = document.getElementById("tabs");
   nav.replaceChildren(...TABS.map(([id, label, test]) => {
     const count = test ? state.clips.filter(c => shown(c) && test(c)).length
-                       : state.voices.filter(v => !v.cast).length;
+                       : state.voices.filter(v => voiceShown(v) && !v.cast).length;
     return el("button", {textContent: `${label} (${count})`, ariaPressed: String(tab === id),
-                         onclick: () => { tab = id; localStorageSet("tab", id); render(); }});
+                         onclick: () => { tab = id; limit = PAGE; localStorageSet("tab", id); render(); }});
   }));
-  const select = document.getElementById("voice");
-  if (select.options.length === 1) for (const v of state.voices) select.append(el("option", {value: v.voice, textContent: v.voice}));
-  select.value = voiceFilter;
+  for (const f of FACETS) {
+    const select = document.getElementById(f);
+    if (select.options.length === 1)
+      for (const value of [...new Set(state.voices.map(v => v[f]))].sort()) select.append(el("option", {value, textContent: value}));
+    select.value = facet[f];
+  }
   document.getElementById("scope").value = scopeFilter;
   document.getElementById("model").textContent = `${state.model.repo}@${state.model.revision.slice(0, 10)}`;
 }
@@ -143,20 +155,32 @@ function render() {
   if (!state) return;
   renderTabs();
   const main = document.getElementById("main");
-  const voices = state.voices.filter(v => !voiceFilter || v.voice === voiceFilter);
+  const voices = state.voices.filter(voiceShown);
   const blocks = [];
+  let total = 0, rendered = 0;
   if (tab === "casting") {
-    blocks.push(...voices.map(castingCard));
+    total = voices.length;
+    blocks.push(...voices.slice(0, limit).map(castingCard));
+    rendered = Math.min(limit, total);
   } else {
     const test = TABS.find(t => t[0] === tab)[2];
+    const byVoice = {};
+    // The server lists generic lines first.
+    for (const c of state.clips) if (shown(c) && test(c)) (byVoice[c.voice] ||= []).push(c);
     for (const v of voices) {
-      // The server lists generic lines first.
-      const clips = state.clips.filter(c => c.voice === v.voice && shown(c) && test(c));
-      if (!clips.length) continue;
+      const clips = byVoice[v.voice];
+      if (!clips) continue;
+      total += clips.length;
+      if (rendered >= limit) continue;
+      const page = clips.slice(0, limit - rendered);
+      rendered += page.length;
       blocks.push(el("h2", {}, v.voice, el("small", {textContent: v.cast ? `${clips.length} line(s)` : "not cast yet: see Casting"})));
-      blocks.push(...clips.map(clipCard));
+      blocks.push(...page.map(clipCard));
     }
   }
+  if (rendered < total)
+    blocks.push(el("button", {className: "more", textContent: `Show ${Math.min(PAGE, total - rendered)} more (${total - rendered} not shown)`,
+                              onclick: () => { limit += PAGE; render(); }}));
   main.replaceChildren(...(blocks.length ? blocks : [el("p", {className: "empty", textContent: "Nothing here."})]));
 }
 
@@ -166,10 +190,12 @@ async function refresh() {
     || ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
   const response = await fetch("/state.json");
   state = await response.json();
+  voiceByKey = Object.fromEntries(state.voices.map(v => [v.voice, v]));
   if (!busy) render();
 }
-document.getElementById("voice").onchange = e => { voiceFilter = e.target.value; localStorageSet("voice", voiceFilter); render(); };
-document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; localStorageSet("scope", scopeFilter); render(); };
+for (const f of FACETS)
+  document.getElementById(f).onchange = e => { facet[f] = e.target.value; limit = PAGE; localStorageSet(f, facet[f]); render(); };
+document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; limit = PAGE; localStorageSet("scope", scopeFilter); render(); };
 refresh();
 setInterval(refresh, 5000);
 </script>

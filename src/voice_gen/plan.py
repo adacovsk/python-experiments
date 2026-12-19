@@ -47,8 +47,9 @@ class Clip:
 @dataclass
 class Plan:
     model: dict
-    # voice -> {"casting_description": str, "reference": ledger record | None}
-    profiles: dict[str, dict]
+    # voice ("<profile>.<ancestry>.<sex>") ->
+    # {"profile", "ancestry", "sex", "casting_description", "reference": ledger record | None}
+    voices: dict[str, dict]
     clips: dict[str, Clip]
     # voice -> the FLAC the game clones that voice from, for voices already cast.
     references: dict[str, bytes]
@@ -76,4 +77,4 @@ def read(path: Path) -> Plan:
                       if n.startswith("references/") and n.endswith(".flac")}
     clips = [Clip(c["voice_key"], c["line_id"], c["text"], c["text_sha256"], c["status"], tuple(c["roles"]), c["scope"])
              for c in document["clips"]]
-    return Plan(document["model"], document["profiles"], {c.key: c for c in clips}, references)
+    return Plan(document["model"], document["voices"], {c.key: c for c in clips}, references)
