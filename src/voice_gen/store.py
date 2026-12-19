@@ -142,6 +142,10 @@ class Queue:
 
     def refuse(self, claimed: Path, name: str, reason: str) -> None:
         claimed.unlink(missing_ok=True)
+        self.mark_refused(name, reason)
+
+    def mark_refused(self, name: str, reason: str) -> None:
+        """Record that work nobody flagged failed, so an unattended run moves past it."""
         (self.directory / f"{name}@refused").write_text(reason)
 
 

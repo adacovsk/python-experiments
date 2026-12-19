@@ -43,7 +43,7 @@ from pathlib import Path
 import plan as plans
 from paths import OUTPUT, REPO, SPACE, token
 from space import QuotaExhausted, Space, TakeFailed
-from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_json
+from store import TEMPERATURE, TOP_P, Queue, Store, read_json, write_atomically, write_json
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
 CANDIDATES = 1
@@ -144,6 +144,39 @@ class Build:
             "frames": info.get("frames"), "finish_reason": info.get("finish_reason"),
         })
         return True
+
+    def auto_step(self) -> bool:
+        """One step of voicing everything unattended, or False when nothing is left.
+
+        Every voice is cast first, one candidate each, and its first candidate is
+        approved as its voice; then each voice's missing or stale lines are recorded,
+        generic lines first, a whole voice at a time. Choosing another candidate in
+        the gallery makes that voice's takes stale, so they are recorded again.
+        Something that fails is marked refused and skipped, as a flag would be."""
+        current = self.store.plan()
+        flags = self.store.queue.states()
+        for voice in sorted(current.voices):
+            if self.store.reference(voice) is not None or flags.get(Queue.cast(voice)) == "refused":
+                continue
+            candidates = self.store.candidates(voice)
+            if candidates:
+                chosen = read_json(self.store.out / "chosen.json")
+                chosen[voice] = candidates[0]["n"]
+                write_json(self.store.out / "chosen.json", chosen)
+                return True
+            try:
+                self.cast(voice)
+            except TakeFailed as failure:
+                self.store.queue.mark_refused(Queue.cast(voice), str(failure))
+            return True
+        for clip in sorted(current.clips.values(), key=lambda c: c.order):
+            if self.store.state(clip, flags) in ("missing", "stale"):
+                try:
+                    self.record(clip)
+                except TakeFailed as failure:
+                    self.store.queue.mark_refused(Queue.take(clip.key), str(failure))
+                return True
+        return False
 
     def drain(self) -> int:
         """Make everything flagged in the gallery. Returns how many flags were handled."""
