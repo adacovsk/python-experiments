@@ -57,15 +57,14 @@ Spoken dialogue for a [bevy-rpg](https://github.com/adacovsk/bevy-rpg) checkout,
 - **Plan** — the game decides what is recorded: its `pixi run voice-takes plan` lists one clip per (voice, line), asked for afresh on every run
 - **Casting** — a voice is a role profile in one ancestry's accent and one sex (`soldier.dwarf.female`); each is cast once: design mode invents candidates from the profile's description, one is chosen in the gallery, and every line in that voice is cloned from it, so a character keeps one voice
 - **Takes** — lines cloned from the chosen voice, with an optional acting direction per line; a take cut off at its frame budget is marked
-- **Review** — listen, ↻ new take, ✓ approve, ✎ direction; a regenerated take comes back up for review on its own
+- **Review** — listen, ✓ approve, or write a direction in the line's box and ↻ redo it: the gallery records the redo itself; a redone take comes back up for review on its own
 
 ```bash
 pixi run voices --report                 # cast / recorded / approved / in the game, per voice
 pixi run voices --cast 'soldier.dwarf.*' # three candidates for each matching voice
 pixi run voices --voice '*.dwarf.*' --all  # every line still to record in matching voices, generic lines first (resumable)
 pixi run voices --all --scope generic    # only the lines any world plays, not campaign-specific ones
-pixi run voices --watch                  # make whatever gets flagged in the gallery
-pixi run voices-gallery                  # live review page on http://127.0.0.1:8766/
+pixi run voices-gallery                  # live review page on http://127.0.0.1:8766/; records the redos asked for there
 pixi run voices --export                 # approved takes -> the game's `voice-takes ingest`
 ```
 Takes and review marks live in `$VOICE_GEN_OUT` (pixi.toml; `~/.local/share/voice_gen`), outside both repos. Approved takes reach the game only through `--export`, which hands them to the game's own ingest; the game keeps their provenance. The Space runs the game's `scripts/voice_studio_app.py` on Fish Audio's Drama 3 Space and must stay private (licence §III(c)); `VOICE_GEN_SPACE` (`owner/name`) and `HF_TOKEN` come from the environment, and GPU time comes out of that account's daily ZeroGPU allowance. When it runs out the batch stops and the same command resumes later. Setup and licence terms: the game's `docs/VOICE_PIPELINE.md`.

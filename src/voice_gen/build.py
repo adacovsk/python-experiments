@@ -5,8 +5,7 @@
     pixi run voices --sample 10                       # a spread of lines across the cast voices
     pixi run voices --voice '*.dwarf.*' --all         # every line still to record in matching voices
     pixi run voices --all                             # every line still to record (resumable)
-    pixi run voices --watch                   # make whatever gets flagged in the live gallery
-    pixi run voices --export                  # hand approved takes to the game's `voice-takes ingest`
+    pixi run voices --export                          # hand approved takes to the game's `voice-takes ingest`
 
 The game decides what is recorded: its `voice-takes plan` lists one clip per (voice,
 line), and this build asks for it afresh on every run (plan.py). A voice is
@@ -16,6 +15,8 @@ over those keys. Each voice is
 line in that voice is then **cloned** from it, so a character keeps one voice. A
 take is made by the private Drama 3 Space (space.py) on the account's ZeroGPU
 allowance; when that runs out the batch stops, and the same command resumes later.
+A redo asked for in the gallery is made by the gallery itself (serve.py); a batch
+running meanwhile serves those first, from the same queue.
 
 Nothing reaches the game but approved takes, and only through `--export`, which
 packs them in the game's export layout and runs its ingest. The game's ledger keeps
@@ -44,8 +45,6 @@ from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
 CANDIDATES = 3
-# How long `--watch` waits after the ZeroGPU allowance runs out before asking again.
-WAIT_FOR_QUOTA = 15 * 60
 
 
 def now() -> str:
@@ -228,7 +227,6 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=0)
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--scope", choices=plans.SCOPES, help="only lines of this scope (default: both, generic first)")
-    parser.add_argument("--watch", action="store_true")
     parser.add_argument("--export", action="store_true")
     args = parser.parse_args()
 
@@ -268,17 +266,7 @@ def main() -> None:
                 print(f"[{done}/{len(todo)}] {clip.key}", flush=True)
             except TakeFailed as failure:
                 print(f"[{done}/{len(todo)}] {clip.key}: failed: {failure}", flush=True)
-        if args.watch:
-            while True:
-                try:
-                    if not build.drain():
-                        time.sleep(10)
-                except QuotaExhausted as spent:
-                    # A refused call costs nothing, and the allowance resets on its own
-                    # schedule, so keep asking every quarter hour rather than exit.
-                    print(f"ZeroGPU allowance used up ({spent}); retrying in {WAIT_FOR_QUOTA // 60} min", flush=True)
-                    time.sleep(WAIT_FOR_QUOTA)
-        elif args.cast or todo:
+        if args.cast or todo:
             build.drain()
     except QuotaExhausted as spent:
         print(f"ZeroGPU allowance used up: {spent}\nRe-run the same command once it resets to continue.", flush=True)
@@ -288,7 +276,7 @@ def main() -> None:
     report(store)
     flagged = store.queue.flagged()
     if flagged:
-        print(f"{len(flagged)} flag(s) waiting; `pixi run voices --watch` makes them.")
+        print(f"{len(flagged)} flag(s) waiting; the gallery records them while it runs.")
     refused = [p for p in (store.out / "queue").glob("*@refused")]
     for path in refused:
         print(f"  refused: {path.name.removesuffix('@refused')}: {path.read_text()}")

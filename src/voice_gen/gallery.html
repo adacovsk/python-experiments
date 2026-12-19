@@ -41,6 +41,7 @@
   .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
   .candidate.chosen { border-color: var(--ok); }
   .empty { color: var(--muted); padding: 24px 0; }
+.recorder { flex-basis: 100%; }
 .more { display:block; margin:16px auto; }
 input.direction { display:block; width:100%; box-sizing:border-box; margin-top:4px; font:inherit; font-size:13px;
                   padding:3px 6px; border-radius:6px; border:1px solid var(--line); background:transparent; color:inherit; }
@@ -56,6 +57,7 @@ input.direction:placeholder-shown { opacity:.6; }
   <select id="sex" aria-label="Sex"><option value="">Both sexes</option></select>
   <select id="scope" aria-label="Lines"><option value="">All lines</option><option value="generic">Generic lines</option><option value="campaign">Campaign lines</option></select>
   <span class="model" id="model"></span>
+  <div class="recorder warn" id="recorder" hidden></div>
 </header>
 <main id="main"></main>
 <script>
@@ -104,7 +106,15 @@ function renderTabs() {
     select.value = facet[f];
   }
   document.getElementById("scope").value = scopeFilter;
+  const recorder = document.getElementById("recorder");
+  recorder.textContent = state.recorder;
+  recorder.hidden = !state.recorder;
   document.getElementById("model").textContent = `${state.model.repo}@${state.model.revision.slice(0, 10)}`;
+}
+
+function stateLabel(c) {
+  if (c.state === "missing") return voiceByKey[c.voice].cast ? "not recorded" : "voice not cast";
+  return {queued: "waiting to record", rendering: "recording…"}[c.state] || c.state;
 }
 
 function clipCard(c) {
@@ -112,8 +122,12 @@ function clipCard(c) {
   if (c.url) actions.append(el("audio", {controls: true, preload: "none", src: c.url}));
   if (c.state === "review") actions.append(el("button", {className: "primary", textContent: "✓ Approve", onclick: () => post("/review", {keys: [c.key], approved: true})}));
   if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
-  if (["queued"].includes(c.state)) actions.append(el("button", {textContent: "Cancel", onclick: () => post("/queue", {key: c.key, queued: false})}));
-  else if (c.state !== "rendering") actions.append(el("button", {textContent: c.url ? "↻ New take" : "● Record", onclick: () => post("/queue", {key: c.key})}));
+  // Only a line with a take (or a failed one) gets a button: the first take of every
+  // line comes from the `voices --all` batch, and one in an uncast voice has nothing
+  // to be cloned from. The gallery records a redo itself, using the saved direction.
+  if (c.state === "queued") actions.append(el("button", {textContent: "Cancel", onclick: () => post("/queue", {key: c.key, queued: false})}));
+  else if (c.state !== "rendering" && (c.url || c.state === "refused"))
+    actions.append(el("button", {textContent: c.url ? "↻ Redo" : "↻ Try again", onclick: () => post("/queue", {key: c.key})}));
   // Always in view and saved as it is left (Enter or clicking away), so writing a
   // direction is typing, not opening an editor. A new take uses whatever is saved.
   const direction = el("input", {type: "text", className: "direction", value: c.direction,
@@ -126,7 +140,7 @@ function clipCard(c) {
        direction,
        c.cut_off ? el("div", {className: "warn", textContent: "Cut off at the frame budget: take it again."}) : null,
        c.refusal ? el("div", {className: "warn", textContent: `Refused: ${c.refusal}`}) : null),
-    el("span", {className: `state ${c.state}`, textContent: c.state}),
+    el("span", {className: `state ${c.state}`, textContent: stateLabel(c)}),
     actions);
   return card;
 }
