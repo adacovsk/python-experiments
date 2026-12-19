@@ -33,7 +33,7 @@ class Space:
             raise SystemExit("Set VOICE_GEN_SPACE (owner/name of the private Space) and log in with `hf auth login`.")
         from gradio_client import Client
 
-        self.client = Client(space, hf_token=token, verbose=False)
+        self.client = Client(space, token=token, verbose=False)
 
     def call(self, *args, api_name: str) -> tuple[bytes, dict]:
         try:
