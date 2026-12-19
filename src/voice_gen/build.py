@@ -1,7 +1,7 @@
 """Voice the dialogue of a bevy-rpg checkout with Fish Audio Drama 3, for review in the live gallery.
 
     pixi run voices --report                          # what is cast, recorded, reviewed, in the game
-    pixi run voices --cast 'soldier.dwarf.*'          # three candidates for each matching voice
+    pixi run voices --cast 'soldier.dwarf.*'          # one candidate for each matching voice
     pixi run voices --sample 10                       # a spread of lines across the cast voices
     pixi run voices --voice '*.dwarf.*' --all         # every line still to record in matching voices
     pixi run voices --all                             # every line still to record (resumable)
@@ -46,7 +46,7 @@ from space import QuotaExhausted, Space, TakeFailed
 from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_json
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
-CANDIDATES = 3
+CANDIDATES = 1
 # Every take is levelled to speech loudness as it is saved. Design mode returns
 # voices anywhere from about -20 to -40 dBFS, and a clone keeps its reference's
 # level, so one quiet reference would make every line of that voice quiet. A plain
@@ -104,10 +104,13 @@ class Build:
             raise SystemExit(f"The Space runs {info['model']}, the game pins {pinned}; takes would be refused at ingest.")
 
     def cast(self, voice: str) -> None:
-        """One more candidate voice for `voice`, speaking its longest line, generic if it has any."""
+        """One more candidate voice for `voice`. It speaks the plan's casting line, which is in the
+        accent's own language when the game gives one, else the voice's longest line, generic if any."""
         current = self.store.plan()
-        clips = [c for c in current.clips.values() if c.voice == voice]
-        transcript = max(clips, key=lambda c: (c.scope == plans.GENERIC, len(c.text))).text
+        transcript = current.voices[voice].get("casting_transcript", "")
+        if not transcript:
+            clips = [c for c in current.clips.values() if c.voice == voice]
+            transcript = max(clips, key=lambda c: (c.scope == plans.GENERIC, len(c.text))).text
         description = self.store.description(voice)
         audio, info = self.need_space().cast(description, transcript, TEMPERATURE, TOP_P)
         self.check_model(info)
@@ -126,7 +129,10 @@ class Build:
         reference = self.store.reference(clip.voice)
         if reference is None:
             return False
-        direction = self.store.direction(clip.key)
+        # The voice's accent first ("speaking with a thick Persian accent"): cloning
+        # carries an accent only faintly without it. Then the line's own direction.
+        accent = self.store.plan().voices[clip.voice].get("accent_direction", "")
+        direction = ", ".join(part for part in (accent, self.store.direction(clip.key)) if part)
         audio, info = self.need_space().clone(reference["wav"], reference["transcript"], clip.text, direction,
                                               TEMPERATURE, TOP_P)
         self.check_model(info)
