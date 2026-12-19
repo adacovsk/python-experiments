@@ -182,6 +182,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def post_discard(self, body: dict, voice: str, _key: str) -> None:
         n = int(body.get("n", 0))
+        if (self.store.out / "cast" / voice / "discarded" / f"{n}.wav").exists():
+            # Already gone: a page that had not redrawn yet showed it twice.
+            self.send_json({})
+            return
         if not any(c["n"] == n for c in self.store.candidates(voice)):
             self.send_error(400, "no such candidate")
             return
