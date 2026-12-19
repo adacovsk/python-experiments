@@ -26,6 +26,8 @@ their provenance; this working set is a scratchpad.
 from __future__ import annotations
 
 import argparse
+import array
+import math
 import fnmatch
 import hashlib
 import io
@@ -45,10 +47,40 @@ from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
 CANDIDATES = 3
+# Every take is levelled to speech loudness as it is saved. Design mode returns
+# voices anywhere from about -20 to -40 dBFS, and a clone keeps its reference's
+# level, so one quiet reference would make every line of that voice quiet. A plain
+# gain, capped so the loudest sample stays below the peak: no compression.
+TARGET_RMS_DBFS = -20.0
+PEAK_CEILING_DBFS = -1.0
 
 
 def now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def level(wav_bytes: bytes) -> bytes:
+    """`wav_bytes` (16-bit PCM) raised or lowered to TARGET_RMS_DBFS, its peak kept under PEAK_CEILING_DBFS."""
+    with wave.open(io.BytesIO(wav_bytes)) as handle:
+        params = handle.getparams()
+        samples = array.array("h", handle.readframes(handle.getnframes()))
+    if params.sampwidth != 2 or not samples:
+        return wav_bytes
+    if sys.byteorder == "big":
+        samples.byteswap()
+    peak = max(abs(v) for v in samples) / 32768
+    rms = math.sqrt(sum(v * v for v in samples) / len(samples)) / 32768
+    if rms == 0:
+        return wav_bytes
+    gain = min(10 ** (TARGET_RMS_DBFS / 20) / rms, 10 ** (PEAK_CEILING_DBFS / 20) / peak)
+    levelled = array.array("h", (max(-32768, min(32767, round(v * gain))) for v in samples))
+    if sys.byteorder == "big":
+        levelled.byteswap()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as handle:
+        handle.setparams(params)
+        handle.writeframes(levelled.tobytes())
+    return out.getvalue()
 
 
 def pcm_sha256(wav_bytes: bytes) -> str:
@@ -79,6 +111,7 @@ class Build:
         description = self.store.description(voice)
         audio, info = self.need_space().cast(description, transcript, TEMPERATURE, TOP_P)
         self.check_model(info)
+        audio = level(audio)
         n = self.store.next_candidate(voice)
         base = self.store.out / "cast" / voice / str(n)
         write_json(base.with_suffix(".json"), {
@@ -97,6 +130,7 @@ class Build:
         audio, info = self.need_space().clone(reference["wav"], reference["transcript"], clip.text, direction,
                                               TEMPERATURE, TOP_P)
         self.check_model(info)
+        audio = level(audio)
         self.store.save_take(clip.key, audio, {
             "voice_key": clip.voice, "line_id": clip.line_id, "text_sha256": clip.text_sha256,
             "direction": direction, "sampling": info["sampling"], "model": info["model"],
