@@ -1,0 +1,196 @@
+"""Review every voice and take live on one page: `pixi run voices-gallery`, then open the URL.
+
+Grouped by voice. Each voice shows its candidate voices until one is chosen; each
+line shows its text, its latest take and where it stands. Read fresh from disk on
+every poll, so takes appear as a running `voices --watch` makes them.
+
+  POST /queue      flag a line for a new take (or un-flag it)
+  POST /cast       ask for more candidate voices
+  POST /choose     approve a candidate as the voice every line is cloned from
+  POST /review     approve (or un-approve) takes; only approved takes are exported
+  POST /direction  set a line's acting direction, optionally flagging a new take
+  POST /casting    rewrite a voice's casting description
+
+Bound to 127.0.0.1 only. Keys come from the page, so only known voices and clips
+are accepted: that is what keeps a crafted request from naming a path outside the
+working set.
+"""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from paths import OUTPUT
+from store import Queue, Store, read_json, write_json
+
+HERE = Path(__file__).resolve().parent
+LOCK = threading.Lock()
+# The engine's finish reason for a take cut off at its frame budget.
+TRUNCATED = "length"
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, store: Store, **kwargs):
+        self.store = store
+        super().__init__(*args, directory=str(store.out), **kwargs)
+
+    def url(self, path: Path, mtime: int) -> str:
+        # The mtime busts the browser's cache when a take is replaced in place.
+        return f"/{path.relative_to(self.store.out).as_posix()}?v={mtime}"
+
+    def snapshot(self) -> dict:
+        plan = self.store.plan()
+        chosen = read_json(self.store.out / "chosen.json")
+        voices = []
+        for voice in sorted(plan.profiles):
+            reference = self.store.reference(voice)
+            voices.append({
+                "voice": voice,
+                "description": self.store.description(voice),
+                "cast": reference is not None,
+                "in_game": plan.profiles[voice].get("reference") is not None,
+                "chosen": chosen.get(voice),
+                "flag": self.store.queue.state(Queue.cast(voice)),
+                "refusal": self.store.queue.refusal(Queue.cast(voice)),
+                "candidates": [{"n": c["n"], "url": self.url(c["wav"], c["mtime"]), "transcript": c["transcript"]}
+                               for c in self.store.candidates(voice)],
+            })
+        clips = []
+        for clip in sorted(plan.clips.values(), key=lambda c: c.order):
+            take = self.store.take(clip.key)
+            clips.append({
+                "key": clip.key, "voice": clip.voice, "line_id": clip.line_id, "text": clip.text, "scope": clip.scope,
+                "roles": clip.roles, "state": self.store.state(clip), "direction": self.store.direction(clip.key),
+                "refusal": self.store.queue.refusal(Queue.take(clip.key)),
+                "url": self.url(take["wav"], take["mtime"]) if take else None,
+                "cut_off": bool(take and take.get("finish_reason") == TRUNCATED),
+            })
+        return {"model": plan.model, "voices": voices, "clips": clips}
+
+    def send_json(self, data: object, status: int = 200) -> None:
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/gallery.html"):
+            body = (HERE / "gallery.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path == "/state.json":
+            self.send_json(self.snapshot())
+        elif path.startswith(("/cast/", "/takes/")) and path.endswith(".wav"):
+            super().do_GET()
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:
+        route = {"/queue": self.post_queue, "/cast": self.post_cast, "/choose": self.post_choose,
+                 "/review": self.post_review, "/direction": self.post_direction, "/casting": self.post_casting}
+        handler = route.get(self.path.split("?", 1)[0])
+        if handler is None:
+            self.send_error(404)
+            return
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 2) or b"{}")
+        plan = self.store.plan()
+        voice, key = str(body.get("voice", "")), str(body.get("key", ""))
+        if (voice and voice not in plan.profiles) or (key and key not in plan.clips):
+            self.send_error(400, "unknown voice or clip")
+            return
+        with LOCK:
+            handler(body, voice, key)
+
+    def post_queue(self, body: dict, _voice: str, key: str) -> None:
+        if body.get("queued", True):
+            self.store.queue.flag(Queue.take(key))
+        else:
+            self.store.queue.unflag(Queue.take(key))
+        self.send_json({})
+
+    def post_cast(self, body: dict, voice: str, _key: str) -> None:
+        self.store.queue.flag(Queue.cast(voice), {"count": max(1, min(5, int(body.get("count", 1))))})
+        self.send_json({})
+
+    def post_choose(self, body: dict, voice: str, _key: str) -> None:
+        n = int(body.get("n", 0))
+        if not any(c["n"] == n for c in self.store.candidates(voice)):
+            self.send_error(400, "no such candidate")
+            return
+        chosen = read_json(self.store.out / "chosen.json")
+        chosen[voice] = n
+        write_json(self.store.out / "chosen.json", chosen)
+        self.send_json({})
+
+    def post_review(self, body: dict, _voice: str, _key: str) -> None:
+        plan = self.store.plan()
+        keys = [str(k) for k in body.get("keys", [])]
+        if not keys or any(k not in plan.clips for k in keys):
+            self.send_error(400, "unknown clip")
+            return
+        marks = read_json(self.store.out / "reviewed.json")
+        for k in keys:
+            take = self.store.take(k)
+            if body.get("approved") and take:
+                marks[k] = take["mtime"]
+            else:
+                marks.pop(k, None)
+        write_json(self.store.out / "reviewed.json", marks)
+        self.send_json({})
+
+    def post_direction(self, body: dict, _voice: str, key: str) -> None:
+        text = " ".join(str(body.get("text", "")).split())
+        if any(c in text for c in "[]<>|"):
+            self.send_error(400, "a direction may not contain [ ] < > or |")
+            return
+        directions = read_json(self.store.out / "directions.json")
+        if text:
+            directions[key] = text
+        else:
+            directions.pop(key, None)
+        write_json(self.store.out / "directions.json", directions)
+        if body.get("regenerate"):
+            self.store.queue.flag(Queue.take(key))
+        self.send_json({})
+
+    def post_casting(self, body: dict, voice: str, _key: str) -> None:
+        text = " ".join(str(body.get("text", "")).split())
+        casting = read_json(self.store.out / "casting.json")
+        if text:
+            casting[voice] = text
+        else:
+            casting.pop(voice, None)
+        write_json(self.store.out / "casting.json", casting)
+        self.send_json({})
+
+    def log_message(self, *_: object) -> None:
+        pass  # one line per poll is noise
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, default=OUTPUT)
+    parser.add_argument("--port", type=int, default=8766)
+    args = parser.parse_args()
+    store = Store(args.out)
+    if not store.plan_path.exists():
+        raise SystemExit("No plan yet: run `pixi run voices --report` once to fetch one from the game.")
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, store=store))
+    print(f"Live gallery: http://127.0.0.1:{args.port}/  (Ctrl+C to stop)", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
