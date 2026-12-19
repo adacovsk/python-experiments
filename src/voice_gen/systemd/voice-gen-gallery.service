@@ -1,13 +1,13 @@
 [Unit]
-Description=voice_gen: live review gallery on http://127.0.0.1:8766/, recording the redos asked for there
+Description=voice_gen: live review gallery on http://127.0.0.1:8766/, recording what is asked for there and, unattended, everything else
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/code/python-experiments
 # VOICE_GEN_SPACE comes from ~/.profile, as the Cloudflare credentials do; the token from `hf auth login`.
-ExecStart=/bin/sh -lc 'exec %h/.pixi/bin/pixi run voices-gallery'
-Restart=on-failure
+ExecStart=/bin/sh -lc 'exec %h/.pixi/bin/pixi run voices-gallery --auto'
+Restart=always
 RestartSec=10
 
 [Install]

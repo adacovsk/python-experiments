@@ -7,6 +7,8 @@ every poll, so takes appear as they are made.
 The server records what the page asks for itself (Recorder): a click queues the
 work and its result shows up on the card, with no worker to start beside it. A
 `voices --all` batch claims from the same queue, so the two never repeat a take.
+With `--auto` it also voices everything unattended whenever the queue is empty
+(Build.auto_step), and asks the game for a fresh plan once a day.
 
   POST /queue      flag a line for a new take (or un-flag it)
   POST /cast       ask for more candidate voices
@@ -32,7 +34,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from build import Build
-from paths import OUTPUT, SPACE, token
+import plan as plans
+from paths import OUTPUT, REPO, SPACE, token
 from space import QuotaExhausted
 from store import Queue, Store, read_json, write_json
 
@@ -45,21 +48,32 @@ TRUNCATED = "length"
 WAIT_FOR_QUOTA = 15 * 60
 # How often an idle recorder looks for new work.
 POLL = 2
+# How often an unattended recorder asks the game checkout for a fresh plan, so
+# lines edited or added there are recorded without anyone running `voices`.
+REPLAN = 24 * 3600
 
 
 class Recorder(threading.Thread):
     """Makes everything flagged in the queue, in the background of the gallery.
     `status` is what the page shows about it: why nothing is being recorded, if so."""
 
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, auto: bool):
         super().__init__(daemon=True)
         self.build = Build(store, None)
+        self.auto = auto
         self.status = ""
+        self.planned = time.time()
 
     def run(self) -> None:
         while True:
             try:
-                if not self.build.drain():
+                if self.auto and time.time() - self.planned > REPLAN:
+                    self.planned = time.time()
+                    try:
+                        plans.refresh(REPO, self.build.store.plan_path)
+                    except SystemExit as failure:  # the checkout mid-change: keep the plan we have
+                        self.status = f"Could not refresh the plan: {failure}"
+                if not self.build.drain() and not (self.auto and self.build.auto_step()):
                     time.sleep(POLL)
                 self.status = ""
             except QuotaExhausted:
@@ -244,11 +258,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=OUTPUT)
     parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--auto", action="store_true",
+                        help="when nothing is queued, cast, approve and record everything still to do")
     args = parser.parse_args()
     store = Store(args.out)
     if not store.plan_path.exists():
         raise SystemExit("No plan yet: run `pixi run voices --report` once to fetch one from the game.")
-    recorder = Recorder(store) if SPACE and token() else None
+    recorder = Recorder(store, args.auto) if SPACE and token() else None
     if recorder:
         recorder.start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, store=store, recorder=recorder))
