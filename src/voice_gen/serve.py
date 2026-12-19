@@ -31,7 +31,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from build import Build
-from paths import OUTPUT, SPACE, TOKEN
+from paths import OUTPUT, SPACE, token
 from space import QuotaExhausted
 from store import Queue, Store, read_json, write_json
 
@@ -67,6 +67,7 @@ class Recorder(threading.Thread):
                 time.sleep(WAIT_FOR_QUOTA)
             except Exception as error:  # the Space unreachable, a bad token, ...: keep serving the page
                 self.status = f"Recording failed: {error}"
+                self.build.space = None  # reconnect next time, with a freshly read token
                 time.sleep(60)
 
 
@@ -113,7 +114,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "cut_off": bool(take and take.get("finish_reason") == TRUNCATED),
             })
         recorder = self.recorder.status if self.recorder else \
-            "Not recording: set VOICE_GEN_SPACE and HF_TOKEN and restart the gallery."
+            "Not recording: set VOICE_GEN_SPACE, log in with `hf auth login`, and restart the gallery."
         return {"model": plan.model, "voices": voices, "clips": clips, "recorder": recorder}
 
     def send_json(self, data: object, status: int = 200) -> None:
@@ -231,7 +232,7 @@ def main() -> None:
     store = Store(args.out)
     if not store.plan_path.exists():
         raise SystemExit("No plan yet: run `pixi run voices --report` once to fetch one from the game.")
-    recorder = Recorder(store) if SPACE and TOKEN else None
+    recorder = Recorder(store) if SPACE and token() else None
     if recorder:
         recorder.start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, store=store, recorder=recorder))

@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/code/python-experiments
-# VOICE_GEN_SPACE and HF_TOKEN come from ~/.profile, as the Cloudflare credentials do.
+# VOICE_GEN_SPACE comes from ~/.profile, as the Cloudflare credentials do; the token from `hf auth login`.
 ExecStart=/bin/sh -lc 'exec %h/.pixi/bin/pixi run voices-gallery'
 Restart=on-failure
 RestartSec=10
