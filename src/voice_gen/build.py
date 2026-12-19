@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import plan as plans
-from paths import OUTPUT, REPO, SPACE, TOKEN
+from paths import OUTPUT, REPO, SPACE, token
 from space import QuotaExhausted, Space, TakeFailed
 from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_json
 
@@ -63,7 +63,7 @@ class Build:
 
     def need_space(self) -> Space:
         if self.space is None:
-            self.space = Space(SPACE, TOKEN)
+            self.space = Space(SPACE, token())
         return self.space
 
     def check_model(self, info: dict) -> None:

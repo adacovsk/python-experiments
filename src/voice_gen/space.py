@@ -30,7 +30,7 @@ QUOTA_MARKERS = ("quota", "GPU task aborted", "exceeded your")
 class Space:
     def __init__(self, space: str, token: str):
         if not space or not token:
-            raise SystemExit("Set VOICE_GEN_SPACE (owner/name of the private Space) and HF_TOKEN in the environment.")
+            raise SystemExit("Set VOICE_GEN_SPACE (owner/name of the private Space) and log in with `hf auth login`.")
         from gradio_client import Client
 
         self.client = Client(space, hf_token=token, verbose=False)

@@ -67,7 +67,7 @@ pixi run voices --all --scope generic    # only the lines any world plays, not c
 pixi run voices-gallery                  # live review page on http://127.0.0.1:8766/; records the redos asked for there
 pixi run voices --export                 # approved takes -> the game's `voice-takes ingest`
 ```
-Takes and review marks live in `$VOICE_GEN_OUT` (pixi.toml; `~/.local/share/voice_gen`), outside both repos. Approved takes reach the game only through `--export`, which hands them to the game's own ingest; the game keeps their provenance. The Space runs the game's `scripts/voice_studio_app.py` on Fish Audio's Drama 3 Space and must stay private (licence §III(c)); `VOICE_GEN_SPACE` (`owner/name`) and `HF_TOKEN` come from the environment, and GPU time comes out of that account's daily ZeroGPU allowance. When it runs out the batch stops and the same command resumes later. Setup and licence terms: the game's `docs/VOICE_PIPELINE.md`.
+Takes and review marks live in `$VOICE_GEN_OUT` (pixi.toml; `~/.local/share/voice_gen`), outside both repos. Approved takes reach the game only through `--export`, which hands them to the game's own ingest; the game keeps their provenance. The Space runs the game's `scripts/voice_studio_app.py` on Fish Audio's Drama 3 Space and must stay private (licence §III(c)); `VOICE_GEN_SPACE` (`owner/name`) comes from the environment and the token from `hf auth login` (or `HF_TOKEN`), and GPU time comes out of that account's daily ZeroGPU allowance. When it runs out the batch stops and the same command resumes later. Setup and licence terms: the game's `docs/VOICE_PIPELINE.md`.
 
 **Model**: Fish Audio Drama 3 under the Fish Audio Community License v1.0. Built with Fish Audio.
 
