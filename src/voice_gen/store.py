@@ -1,0 +1,242 @@
+"""The working set of takes, shared by the build and the live gallery.
+
+    $VOICE_GEN_OUT/
+      plan.zip                    the game's latest plan (plan.py)
+      cast/<voice>/<n>.wav|.json  candidate voices from design mode, with how each was made
+      chosen.json                 voice -> the candidate approved as its reference
+      references/<voice>.flac     the game's current reference for a voice, unpacked from the plan
+      takes/<voice>/<line>.wav|.json   the latest take of each clip, with its provenance
+      replaced/<voice>/<line>.<stamp>.wav  takes a regeneration replaced
+      casting.json                voice -> a casting description edited in the gallery
+      directions.json             clip -> an acting direction edited in the gallery
+      reviewed.json               clip -> the mtime of the take that was approved
+      exported.json               what the game has already ingested
+      queue/                      flags set in the gallery (Queue)
+
+Review marks are the mtime of the take that was looked at, as in the icon review,
+so a regenerated take comes back up for review on its own.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import plan as plans
+
+# A take sampled the way the official Space does: temperature 1, top-p 0.9.
+TEMPERATURE, TOP_P = 1.0, 0.9
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def write_atomically(path: Path, data: bytes) -> None:
+    """Readers (the gallery, another build) see the old file or the new one, never half."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.part")
+    temporary.write_bytes(data)
+    os.replace(temporary, path)
+
+
+def write_json(path: Path, data: object) -> None:
+    write_atomically(path, (json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode())
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+class Queue:
+    """Work flagged in the gallery: one file per item in `queue/`, named `take~<voice>~<line>`
+    or `cast~<voice>`. A build claims a flag by renaming it to `<name>@<pid>` (atomic, so
+    two builds never take the same one) and deletes it when the work is in. A flag whose
+    work failed becomes `<name>@refused`, holding the reason, until someone acts on it."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def take(clip_key: str) -> str:
+        return "take~" + clip_key.replace("/", "~", 1)
+
+    @staticmethod
+    def cast(voice: str) -> str:
+        return f"cast~{voice}"
+
+    def flag(self, name: str, request: dict | None = None) -> None:
+        (self.directory / f"{name}@refused").unlink(missing_ok=True)
+        if request is None and any(self.directory.glob(f"{name}@*")):
+            return  # already being made; a second flag would only repeat it
+        temporary = self.directory / f".{name}.{os.getpid()}"
+        temporary.write_text(json.dumps(request or {}))
+        os.replace(temporary, self.directory / name)
+
+    def unflag(self, name: str) -> None:
+        (self.directory / name).unlink(missing_ok=True)
+        (self.directory / f"{name}@refused").unlink(missing_ok=True)
+
+    def state(self, name: str) -> str | None:
+        """queued / rendering / refused, or None when nothing is asked of it."""
+        if (self.directory / name).exists():
+            return "queued"
+        if (self.directory / f"{name}@refused").exists():
+            return "refused"
+        if any(p for p in self.directory.glob(f"{name}@*") if p.name.rpartition("@")[2].isdigit()):
+            return "rendering"
+        return None
+
+    def refusal(self, name: str) -> str:
+        path = self.directory / f"{name}@refused"
+        return path.read_text() if path.exists() else ""
+
+    def flagged(self) -> list[str]:
+        self.recover()
+        return sorted(p.name for p in self.directory.iterdir() if "@" not in p.name and not p.name.startswith("."))
+
+    def recover(self) -> None:
+        """Release claims whose process is gone, so their flags go back in the queue."""
+        for claimed in self.directory.glob("*@*"):
+            name, _, pid = claimed.name.rpartition("@")
+            if pid.isdigit() and not alive(int(pid)):
+                try:
+                    os.rename(claimed, self.directory / name)
+                except FileNotFoundError:
+                    pass
+
+    def claim(self, name: str) -> tuple[Path, dict] | None:
+        claimed = self.directory / f"{name}@{os.getpid()}"
+        try:
+            os.rename(self.directory / name, claimed)
+        except FileNotFoundError:
+            return None
+        text = claimed.read_text().strip()
+        return claimed, (json.loads(text) if text else {})
+
+    def done(self, claimed: Path) -> None:
+        claimed.unlink(missing_ok=True)
+
+    def release(self, claimed: Path, name: str) -> None:
+        """Put a claim back unfinished (allowance ran out), so the flag stays up."""
+        os.rename(claimed, self.directory / name)
+
+    def refuse(self, claimed: Path, name: str, reason: str) -> None:
+        claimed.unlink(missing_ok=True)
+        (self.directory / f"{name}@refused").write_text(reason)
+
+
+class Store:
+    def __init__(self, out: Path):
+        self.out = out
+        self.queue = Queue(out / "queue")
+        self._plan: tuple[int, plans.Plan] | None = None
+
+    # The plan -------------------------------------------------------------------------
+
+    @property
+    def plan_path(self) -> Path:
+        return self.out / "plan.zip"
+
+    def plan(self) -> plans.Plan:
+        stamp = self.plan_path.stat().st_mtime_ns
+        if self._plan is None or self._plan[0] != stamp:
+            loaded = plans.read(self.plan_path)
+            for voice, flac in loaded.references.items():
+                path = self.out / "references" / f"{voice}.flac"
+                if not path.exists() or path.read_bytes() != flac:
+                    write_atomically(path, flac)
+            self._plan = (stamp, loaded)
+        return self._plan[1]
+
+    # Voices -----------------------------------------------------------------------------
+
+    def description(self, voice: str) -> str:
+        return read_json(self.out / "casting.json").get(voice) or self.plan().profiles[voice]["casting_description"]
+
+    def candidates(self, voice: str) -> list[dict]:
+        """Every candidate voice for `voice`, oldest first, each its record plus `n`, `wav`, `mtime`."""
+        found = []
+        for meta in (self.out / "cast" / voice).glob("*.json"):
+            wav = meta.with_suffix(".wav")
+            if wav.exists():
+                found.append({**json.loads(meta.read_text()), "n": int(meta.stem), "wav": wav, "mtime": wav.stat().st_mtime_ns})
+        return sorted(found, key=lambda c: c["n"])
+
+    def next_candidate(self, voice: str) -> int:
+        existing = [int(p.stem) for p in (self.out / "cast" / voice).glob("*.json")]
+        return max(existing, default=0) + 1
+
+    def chosen(self, voice: str) -> dict | None:
+        """The candidate approved in the gallery as this voice, if it is still on disk."""
+        n = read_json(self.out / "chosen.json").get(voice)
+        return next((c for c in self.candidates(voice) if c["n"] == n), None)
+
+    def reference(self, voice: str) -> dict | None:
+        """The voice every take of `voice` is cloned from: a candidate approved here, else
+        the game's own. `{wav, transcript, pcm_sha256, record}`; `record` is the reference
+        record to export, None when the game already has it."""
+        chosen = self.chosen(voice)
+        game = self.plan().profiles.get(voice, {}).get("reference")
+        if chosen and (game is None or chosen["pcm_sha256"] != game["pcm_sha256"]):
+            record = {k: chosen[k] for k in ("voice_key", "transcript", "casting_description", "origin", "sampling",
+                                             "model", "generated_at", "pcm_sha256")}
+            return {"wav": chosen["wav"], "transcript": chosen["transcript"], "pcm_sha256": chosen["pcm_sha256"], "record": record}
+        if game is not None:
+            return {"wav": self.out / "references" / f"{voice}.flac", "transcript": game["transcript"],
+                    "pcm_sha256": game["pcm_sha256"], "record": None}
+        return None
+
+    # Takes ------------------------------------------------------------------------------
+
+    def take_paths(self, clip_key: str) -> tuple[Path, Path]:
+        voice, line_id = clip_key.split("/", 1)
+        base = self.out / "takes" / voice / line_id
+        return base.with_name(f"{line_id}.wav"), base.with_name(f"{line_id}.json")
+
+    def take(self, clip_key: str) -> dict | None:
+        wav, meta = self.take_paths(clip_key)
+        if not (wav.exists() and meta.exists()):
+            return None
+        return {**json.loads(meta.read_text()), "wav": wav, "mtime": wav.stat().st_mtime_ns}
+
+    def save_take(self, clip_key: str, wav_bytes: bytes, record: dict) -> None:
+        wav, meta = self.take_paths(clip_key)
+        if wav.exists():
+            voice, line_id = clip_key.split("/", 1)
+            keep = self.out / "replaced" / voice / f"{line_id}.{time.strftime('%Y%m%dT%H%M%S')}.wav"
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(wav, keep)
+        write_json(meta, record)
+        write_atomically(wav, wav_bytes)
+
+    def direction(self, clip_key: str) -> str:
+        return read_json(self.out / "directions.json").get(clip_key, "")
+
+    def state(self, clip: plans.Clip) -> str:
+        """Where a clip stands: queued / rendering / refused / missing / stale / review /
+        approved / in game."""
+        flag = self.queue.state(Queue.take(clip.key))
+        if flag:
+            return flag
+        take = self.take(clip.key)
+        exported = read_json(self.out / "exported.json").get("takes", {})
+        if take is None:
+            return "in game" if clip.status == "current" else "missing"
+        reference = self.reference(clip.voice)
+        if take["text_sha256"] != clip.text_sha256 or reference is None or take["reference_pcm_sha256"] != reference["pcm_sha256"]:
+            return "in game" if clip.status == "current" else "stale"
+        if exported.get(clip.key) == take["mtime"] and clip.status == "current":
+            return "in game"
+        if read_json(self.out / "reviewed.json").get(clip.key) == take["mtime"]:
+            return "approved"
+        return "review"
