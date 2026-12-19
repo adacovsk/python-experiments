@@ -92,6 +92,8 @@ class Build:
     def __init__(self, store: Store, space: Space | None):
         self.store = store
         self.space = space
+        # Unattended work alternates between casting and recording (auto_step).
+        self.casting_turn = False
 
     def need_space(self) -> Space:
         if self.space is None:
@@ -148,34 +150,32 @@ class Build:
     def auto_step(self) -> bool:
         """One step of voicing everything unattended, or False when nothing is left.
 
-        Every voice is cast first, one candidate each, and its first candidate is
-        approved as its voice; then each voice's missing or stale lines are recorded,
-        generic lines first, a whole voice at a time. Choosing another candidate in
-        the gallery makes that voice's takes stale, so they are recorded again.
-        Something that fails is marked refused and skipped, as a flag would be."""
+        Every voice without a candidate gets one. Choosing a voice stays a person's
+        call in the gallery: only a voice someone has chosen has its missing or
+        stale lines recorded, generic lines first, a whole voice at a time. With
+        both kinds of work waiting it alternates, so a voice just chosen starts
+        recording before every other voice has its candidate. Something that fails
+        is marked refused and skipped, as a flag would be."""
         current = self.store.plan()
         flags = self.store.queue.states()
-        for voice in sorted(current.voices):
-            if self.store.reference(voice) is not None or flags.get(Queue.cast(voice)) == "refused":
-                continue
-            candidates = self.store.candidates(voice)
-            if candidates:
-                chosen = read_json(self.store.out / "chosen.json")
-                chosen[voice] = candidates[0]["n"]
-                write_json(self.store.out / "chosen.json", chosen)
-                return True
+        cast = next((v for v in sorted(current.voices)
+                     if not self.store.candidates(v) and flags.get(Queue.cast(v)) != "refused"), None)
+        take = next((c for c in sorted(current.clips.values(), key=lambda c: c.order)
+                     if self.store.reference(c.voice) is not None
+                     and self.store.state(c, flags) in ("missing", "stale")), None)
+        self.casting_turn = not self.casting_turn
+        if cast and (self.casting_turn or take is None):
             try:
-                self.cast(voice)
+                self.cast(cast)
             except TakeFailed as failure:
-                self.store.queue.mark_refused(Queue.cast(voice), str(failure))
+                self.store.queue.mark_refused(Queue.cast(cast), str(failure))
             return True
-        for clip in sorted(current.clips.values(), key=lambda c: c.order):
-            if self.store.state(clip, flags) in ("missing", "stale"):
-                try:
-                    self.record(clip)
-                except TakeFailed as failure:
-                    self.store.queue.mark_refused(Queue.take(clip.key), str(failure))
-                return True
+        if take:
+            try:
+                self.record(take)
+            except TakeFailed as failure:
+                self.store.queue.mark_refused(Queue.take(take.key), str(failure))
+            return True
         return False
 
     def drain(self) -> int:
