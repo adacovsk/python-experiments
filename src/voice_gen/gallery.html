@@ -41,15 +41,23 @@
   .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
   .candidate.chosen { border-color: var(--ok); }
   .empty { color: var(--muted); padding: 24px 0; }
+.recorder { flex-basis: 100%; }
+.more { display:block; margin:16px auto; }
+input.direction { display:block; width:100%; box-sizing:border-box; margin-top:4px; font:inherit; font-size:13px;
+                  padding:3px 6px; border-radius:6px; border:1px solid var(--line); background:transparent; color:inherit; }
+input.direction:placeholder-shown { opacity:.6; }
 </style>
 </head>
 <body>
 <header>
   <h1>Voice review</h1>
   <nav id="tabs"></nav>
-  <select id="voice" aria-label="Voice"><option value="">All voices</option></select>
+  <select id="profile" aria-label="Role"><option value="">All roles</option></select>
+  <select id="ancestry" aria-label="Ancestry"><option value="">All ancestries</option></select>
+  <select id="sex" aria-label="Sex"><option value="">Both sexes</option></select>
   <select id="scope" aria-label="Lines"><option value="">All lines</option><option value="generic">Generic lines</option><option value="campaign">Campaign lines</option></select>
   <span class="model" id="model"></span>
+  <div class="recorder warn" id="recorder" hidden></div>
 </header>
 <main id="main"></main>
 <script>
@@ -60,10 +68,15 @@ const TABS = [
   ["game", "In game", c => c.state === "in game"],
   ["casting", "Casting", null],
 ];
-let tab = localStorageGet("tab") || "review", voiceFilter = localStorageGet("voice") || "", state = null;
+// A voice is <profile>.<ancestry>.<sex>: one filter per part, so 288 voices stay navigable.
+const FACETS = ["profile", "ancestry", "sex"];
+// Cards rendered per tab before "Show more": thousands of clips would stall the page.
+const PAGE = 100;
+let tab = localStorageGet("tab") || "review", state = null, voiceByKey = {}, limit = PAGE;
 let scopeFilter = localStorageGet("scope") || "";
-const shown = c => (!voiceFilter || c.voice === voiceFilter) && (!scopeFilter || c.scope === scopeFilter);
-const editing = new Set();
+const facet = Object.fromEntries(FACETS.map(f => [f, localStorageGet(f) || ""]));
+const voiceShown = v => FACETS.every(f => !facet[f] || v[f] === facet[f]);
+const shown = c => voiceShown(voiceByKey[c.voice]) && (!scopeFilter || c.scope === scopeFilter);
 
 function localStorageGet(k) { try { return localStorage.getItem("voice_gen." + k); } catch { return null; } }
 function localStorageSet(k, v) { try { localStorage.setItem("voice_gen." + k, v); } catch {} }
@@ -82,15 +95,26 @@ function renderTabs() {
   const nav = document.getElementById("tabs");
   nav.replaceChildren(...TABS.map(([id, label, test]) => {
     const count = test ? state.clips.filter(c => shown(c) && test(c)).length
-                       : state.voices.filter(v => !v.cast).length;
+                       : state.voices.filter(v => voiceShown(v) && !v.cast).length;
     return el("button", {textContent: `${label} (${count})`, ariaPressed: String(tab === id),
-                         onclick: () => { tab = id; localStorageSet("tab", id); render(); }});
+                         onclick: () => { tab = id; limit = PAGE; localStorageSet("tab", id); render(); }});
   }));
-  const select = document.getElementById("voice");
-  if (select.options.length === 1) for (const v of state.voices) select.append(el("option", {value: v.voice, textContent: v.voice}));
-  select.value = voiceFilter;
+  for (const f of FACETS) {
+    const select = document.getElementById(f);
+    if (select.options.length === 1)
+      for (const value of [...new Set(state.voices.map(v => v[f]))].sort()) select.append(el("option", {value, textContent: value}));
+    select.value = facet[f];
+  }
   document.getElementById("scope").value = scopeFilter;
+  const recorder = document.getElementById("recorder");
+  recorder.textContent = state.recorder;
+  recorder.hidden = !state.recorder;
   document.getElementById("model").textContent = `${state.model.repo}@${state.model.revision.slice(0, 10)}`;
+}
+
+function stateLabel(c) {
+  if (c.state === "missing") return voiceByKey[c.voice].cast ? "not recorded" : "voice not cast";
+  return {queued: "waiting to record", rendering: "recording…"}[c.state] || c.state;
 }
 
 function clipCard(c) {
@@ -98,24 +122,26 @@ function clipCard(c) {
   if (c.url) actions.append(el("audio", {controls: true, preload: "none", src: c.url}));
   if (c.state === "review") actions.append(el("button", {className: "primary", textContent: "✓ Approve", onclick: () => post("/review", {keys: [c.key], approved: true})}));
   if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
-  if (["queued"].includes(c.state)) actions.append(el("button", {textContent: "Cancel", onclick: () => post("/queue", {key: c.key, queued: false})}));
-  else if (c.state !== "rendering") actions.append(el("button", {textContent: c.url ? "↻ New take" : "● Record", onclick: () => post("/queue", {key: c.key})}));
-  actions.append(el("button", {textContent: "✎ Direction", onclick: () => { editing.add(c.key); render(); }}));
+  // Only a line with a take (or a failed one) gets a button: the first take of every
+  // line comes from the `voices --all` batch, and one in an uncast voice has nothing
+  // to be cloned from. The gallery records a redo itself, using the saved direction.
+  if (c.state === "queued") actions.append(el("button", {textContent: "Cancel", onclick: () => post("/queue", {key: c.key, queued: false})}));
+  else if (c.state !== "rendering" && (c.url || c.state === "refused"))
+    actions.append(el("button", {textContent: c.url ? "↻ Redo" : "↻ Try again", onclick: () => post("/queue", {key: c.key})}));
+  // Always in view and saved as it is left (Enter or clicking away), so writing a
+  // direction is typing, not opening an editor. A new take uses whatever is saved.
+  const direction = el("input", {type: "text", className: "direction", value: c.direction,
+                                 placeholder: "direction, e.g. wary, low voice", ariaLabel: "Direction"});
+  direction.onkeydown = e => { if (e.key === "Enter") direction.blur(); if (e.key === "Escape") { direction.value = c.direction; direction.blur(); } };
+  direction.onchange = () => post("/direction", {key: c.key, text: direction.value, regenerate: false});
   const card = el("div", {className: "card"},
     el("div", {}, el("div", {className: "text", textContent: c.text}),
-       el("div", {className: "meta", textContent: `${c.scope === "campaign" ? "campaign · " : ""}${c.line_id} · ${c.roles.join(", ")}${c.direction ? ` · direction: ${c.direction}` : ""}`}),
+       el("div", {className: "meta", textContent: `${c.scope === "campaign" ? "campaign · " : ""}${c.line_id} · ${c.roles.join(", ")}`}),
+       direction,
        c.cut_off ? el("div", {className: "warn", textContent: "Cut off at the frame budget: take it again."}) : null,
        c.refusal ? el("div", {className: "warn", textContent: `Refused: ${c.refusal}`}) : null),
-    el("span", {className: `state ${c.state}`, textContent: c.state}),
+    el("span", {className: `state ${c.state}`, textContent: stateLabel(c)}),
     actions);
-  if (editing.has(c.key)) {
-    const input = el("input", {type: "text", value: c.direction, placeholder: "e.g. wary, low voice"});
-    const done = regenerate => { editing.delete(c.key); post("/direction", {key: c.key, text: input.value, regenerate}); };
-    card.append(el("div", {className: "actions"}, input,
-      el("button", {className: "primary", textContent: "Save & new take", onclick: () => done(true)}),
-      el("button", {textContent: "Save", onclick: () => done(false)}),
-      el("button", {textContent: "Cancel", onclick: () => { editing.delete(c.key); render(); }})));
-  }
   return card;
 }
 
@@ -143,33 +169,47 @@ function render() {
   if (!state) return;
   renderTabs();
   const main = document.getElementById("main");
-  const voices = state.voices.filter(v => !voiceFilter || v.voice === voiceFilter);
+  const voices = state.voices.filter(voiceShown);
   const blocks = [];
+  let total = 0, rendered = 0;
   if (tab === "casting") {
-    blocks.push(...voices.map(castingCard));
+    total = voices.length;
+    blocks.push(...voices.slice(0, limit).map(castingCard));
+    rendered = Math.min(limit, total);
   } else {
     const test = TABS.find(t => t[0] === tab)[2];
+    const byVoice = {};
+    // The server lists generic lines first.
+    for (const c of state.clips) if (shown(c) && test(c)) (byVoice[c.voice] ||= []).push(c);
     for (const v of voices) {
-      // The server lists generic lines first.
-      const clips = state.clips.filter(c => c.voice === v.voice && shown(c) && test(c));
-      if (!clips.length) continue;
+      const clips = byVoice[v.voice];
+      if (!clips) continue;
+      total += clips.length;
+      if (rendered >= limit) continue;
+      const page = clips.slice(0, limit - rendered);
+      rendered += page.length;
       blocks.push(el("h2", {}, v.voice, el("small", {textContent: v.cast ? `${clips.length} line(s)` : "not cast yet: see Casting"})));
-      blocks.push(...clips.map(clipCard));
+      blocks.push(...page.map(clipCard));
     }
   }
+  if (rendered < total)
+    blocks.push(el("button", {className: "more", textContent: `Show ${Math.min(PAGE, total - rendered)} more (${total - rendered} not shown)`,
+                              onclick: () => { limit += PAGE; render(); }}));
   main.replaceChildren(...(blocks.length ? blocks : [el("p", {className: "empty", textContent: "Nothing here."})]));
 }
 
 async function refresh() {
   // Leave the page alone while something is playing or being typed.
-  const busy = [...document.querySelectorAll("audio")].some(a => !a.paused) || editing.size
+  const busy = [...document.querySelectorAll("audio")].some(a => !a.paused)
     || ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
   const response = await fetch("/state.json");
   state = await response.json();
+  voiceByKey = Object.fromEntries(state.voices.map(v => [v.voice, v]));
   if (!busy) render();
 }
-document.getElementById("voice").onchange = e => { voiceFilter = e.target.value; localStorageSet("voice", voiceFilter); render(); };
-document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; localStorageSet("scope", scopeFilter); render(); };
+for (const f of FACETS)
+  document.getElementById(f).onchange = e => { facet[f] = e.target.value; limit = PAGE; localStorageSet(f, facet[f]); render(); };
+document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; limit = PAGE; localStorageSet("scope", scopeFilter); render(); };
 refresh();
 setInterval(refresh, 5000);
 </script>

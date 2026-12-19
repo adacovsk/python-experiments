@@ -1,19 +1,22 @@
 """Voice the dialogue of a bevy-rpg checkout with Fish Audio Drama 3, for review in the live gallery.
 
-    pixi run voices --report                  # what is cast, recorded, reviewed, in the game
-    pixi run voices --cast soldier,officer    # three candidate voices each, from their descriptions
-    pixi run voices --sample 10               # a spread of lines across the cast voices
-    pixi run voices --voice soldier --all     # every line still to record in one voice
-    pixi run voices --all                     # every line still to record (resumable)
-    pixi run voices --watch                   # make whatever gets flagged in the live gallery
-    pixi run voices --export                  # hand approved takes to the game's `voice-takes ingest`
+    pixi run voices --report                          # what is cast, recorded, reviewed, in the game
+    pixi run voices --cast 'soldier.dwarf.*'          # three candidates for each matching voice
+    pixi run voices --sample 10                       # a spread of lines across the cast voices
+    pixi run voices --voice '*.dwarf.*' --all         # every line still to record in matching voices
+    pixi run voices --all                             # every line still to record (resumable)
+    pixi run voices --export                          # hand approved takes to the game's `voice-takes ingest`
 
 The game decides what is recorded: its `voice-takes plan` lists one clip per (voice,
-line), and this build asks for it afresh on every run (plan.py). Each voice is
+line), and this build asks for it afresh on every run (plan.py). A voice is
+`<profile>.<ancestry>.<sex>`, so `--cast` and `--voice` take shell-style patterns
+over those keys. Each voice is
 **cast** once, by approving one of its design-mode candidates in the gallery; every
 line in that voice is then **cloned** from it, so a character keeps one voice. A
 take is made by the private Drama 3 Space (space.py) on the account's ZeroGPU
 allowance; when that runs out the batch stops, and the same command resumes later.
+A redo asked for in the gallery is made by the gallery itself (serve.py); a batch
+running meanwhile serves those first, from the same queue.
 
 Nothing reaches the game but approved takes, and only through `--export`, which
 packs them in the game's export layout and runs its ingest. The game's ledger keeps
@@ -23,6 +26,7 @@ their provenance; this working set is a scratchpad.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import io
 import json
@@ -41,8 +45,6 @@ from store import TEMPERATURE, TOP_P, Store, read_json, write_atomically, write_
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
 CANDIDATES = 3
-# How long `--watch` waits after the ZeroGPU allowance runs out before asking again.
-WAIT_FOR_QUOTA = 15 * 60
 
 
 def now() -> str:
@@ -114,7 +116,7 @@ class Build:
             claimed, request = claim
             kind, _, rest = name.partition("~")
             try:
-                if kind == "cast" and rest in current.profiles:
+                if kind == "cast" and rest in current.voices:
                     for _ in range(int(request.get("count", 1))):
                         self.cast(rest)
                 elif kind == "take" and (clip := current.clips.get(rest.replace("~", "/", 1))):
@@ -132,17 +134,41 @@ class Build:
 
 
 def report(store: Store) -> None:
+    """One line per voice anyone has touched, then the totals: most of the few hundred
+    voices are untouched at any time, and listing them buries the ones in progress."""
     current = store.plan()
     states: dict[str, dict[str, int]] = {}
+    totals: dict[str, int] = {}
+    flags = store.queue.states()
     for clip in current.clips.values():
         counts = states.setdefault(clip.voice, {})
-        state = store.state(clip)
+        state = store.state(clip, flags)
         counts[state] = counts.get(state, 0) + 1
-    for voice in sorted(current.profiles):
-        cast = "cast" if store.reference(voice) else f"not cast ({len(store.candidates(voice))} candidate(s))"
-        counts = ", ".join(f"{n} {s}" for s, n in sorted(states.get(voice, {}).items()))
-        print(f"{voice} ({cast}): {counts}")
-    print(f"{len(current.clips)} clip(s); model {current.model['repo']}@{current.model['revision'][:10]}")
+        totals[state] = totals.get(state, 0) + 1
+    untouched = 0
+    for voice in sorted(current.voices):
+        candidates = len(store.candidates(voice))
+        counts = states.get(voice, {})
+        if not (store.reference(voice) or candidates or set(counts) - {"missing"}):
+            untouched += 1
+            continue
+        cast = "cast" if store.reference(voice) else f"not cast ({candidates} candidate(s))"
+        print(f"{voice} ({cast}): " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+    print(f"{untouched} of {len(current.voices)} voice(s) untouched.")
+    print(f"{len(current.clips)} clip(s): " + ", ".join(f"{n} {s}" for s, n in sorted(totals.items()))
+          + f"; model {current.model['repo']}@{current.model['revision'][:10]}")
+
+
+def matching(patterns: list[str], voices: dict) -> list[str]:
+    """The voices matching any of `patterns` (`soldier.*.female`); a pattern matching none is an error."""
+    found: list[str] = []
+    for pattern in patterns:
+        hits = fnmatch.filter(sorted(voices), pattern)
+        if not hits:
+            raise SystemExit(f"no voice matches {pattern!r}; voices are <profile>.<ancestry>.<sex>, "
+                             f"e.g. {next(iter(sorted(voices)), '')}")
+        found += [v for v in hits if v not in found]
+    return found
 
 
 def export(store: Store, repo: Path) -> None:
@@ -150,15 +176,16 @@ def export(store: Store, repo: Path) -> None:
     current = store.plan()
     references, takes, audio = {}, {}, {}
     recast = False
-    for voice in sorted(current.profiles):
+    for voice in sorted(current.voices):
         reference = store.reference(voice)
         if reference and reference["record"]:
             references[voice] = reference["record"]
             audio[f"references/{voice}.wav"] = reference["wav"].read_bytes()
-            recast |= current.profiles[voice].get("reference") is not None
+            recast |= current.voices[voice].get("reference") is not None
     stamps = {}
+    flags = store.queue.states()
     for clip in current.clips.values():
-        if store.state(clip) == "approved":
+        if store.state(clip, flags) == "approved":
             take = store.take(clip.key)
             takes[clip.key] = {k: v for k, v in take.items() if k not in ("wav", "mtime")}
             audio[f"audio/{clip.voice}/{clip.line_id}.wav"] = take["wav"].read_bytes()
@@ -200,18 +227,17 @@ def main() -> None:
     parser.add_argument("--sample", type=int, default=0)
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--scope", choices=plans.SCOPES, help="only lines of this scope (default: both, generic first)")
-    parser.add_argument("--watch", action="store_true")
     parser.add_argument("--export", action="store_true")
     args = parser.parse_args()
 
     store = Store(args.out)
     current = plans.refresh(args.repo, store.plan_path)
     build = Build(store, None)
-    unknown = [v for v in args.cast + args.voice if v not in current.profiles]
-    if unknown:
-        raise SystemExit(f"no such voice(s): {', '.join(unknown)} (voices: {', '.join(sorted(current.profiles))})")
+    args.cast = matching(args.cast, current.voices)
+    args.voice = matching(args.voice, current.voices)
 
-    todo = [c for c in current.clips.values() if store.state(c) in ("missing", "stale")
+    flags = store.queue.states()
+    todo = [c for c in current.clips.values() if store.state(c, flags) in ("missing", "stale")
             and (not args.voice or c.voice in args.voice) and (not args.scope or c.scope == args.scope)
             and store.reference(c.voice)]
     todo.sort(key=lambda c: c.order)
@@ -240,17 +266,7 @@ def main() -> None:
                 print(f"[{done}/{len(todo)}] {clip.key}", flush=True)
             except TakeFailed as failure:
                 print(f"[{done}/{len(todo)}] {clip.key}: failed: {failure}", flush=True)
-        if args.watch:
-            while True:
-                try:
-                    if not build.drain():
-                        time.sleep(10)
-                except QuotaExhausted as spent:
-                    # A refused call costs nothing, and the allowance resets on its own
-                    # schedule, so keep asking every quarter hour rather than exit.
-                    print(f"ZeroGPU allowance used up ({spent}); retrying in {WAIT_FOR_QUOTA // 60} min", flush=True)
-                    time.sleep(WAIT_FOR_QUOTA)
-        elif args.cast or todo:
+        if args.cast or todo:
             build.drain()
     except QuotaExhausted as spent:
         print(f"ZeroGPU allowance used up: {spent}\nRe-run the same command once it resets to continue.", flush=True)
@@ -260,7 +276,7 @@ def main() -> None:
     report(store)
     flagged = store.queue.flagged()
     if flagged:
-        print(f"{len(flagged)} flag(s) waiting; `pixi run voices --watch` makes them.")
+        print(f"{len(flagged)} flag(s) waiting; the gallery records them while it runs.")
     refused = [p for p in (store.out / "queue").glob("*@refused")]
     for path in refused:
         print(f"  refused: {path.name.removesuffix('@refused')}: {path.read_text()}")

@@ -2,7 +2,11 @@
 
 Grouped by voice. Each voice shows its candidate voices until one is chosen; each
 line shows its text, its latest take and where it stands. Read fresh from disk on
-every poll, so takes appear as a running `voices --watch` makes them.
+every poll, so takes appear as they are made.
+
+The server records what the page asks for itself (Recorder): a click queues the
+work and its result shows up on the card, with no worker to start beside it. A
+`voices --all` batch claims from the same queue, so the two never repeat a take.
 
   POST /queue      flag a line for a new take (or un-flag it)
   POST /cast       ask for more candidate voices
@@ -22,21 +26,54 @@ import argparse
 import functools
 import json
 import threading
+import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from paths import OUTPUT
+from build import Build
+from paths import OUTPUT, SPACE, TOKEN
+from space import QuotaExhausted
 from store import Queue, Store, read_json, write_json
 
 HERE = Path(__file__).resolve().parent
 LOCK = threading.Lock()
 # The engine's finish reason for a take cut off at its frame budget.
 TRUNCATED = "length"
+# How long the recorder waits after the ZeroGPU allowance runs out before asking again.
+# A refused call costs nothing, and the allowance resets on its own schedule.
+WAIT_FOR_QUOTA = 15 * 60
+# How often an idle recorder looks for new work.
+POLL = 2
+
+
+class Recorder(threading.Thread):
+    """Makes everything flagged in the queue, in the background of the gallery.
+    `status` is what the page shows about it: why nothing is being recorded, if so."""
+
+    def __init__(self, store: Store):
+        super().__init__(daemon=True)
+        self.build = Build(store, None)
+        self.status = ""
+
+    def run(self) -> None:
+        while True:
+            try:
+                if not self.build.drain():
+                    time.sleep(POLL)
+                self.status = ""
+            except QuotaExhausted:
+                until = time.strftime("%H:%M", time.localtime(time.time() + WAIT_FOR_QUOTA))
+                self.status = f"GPU allowance used up; trying again at {until}"
+                time.sleep(WAIT_FOR_QUOTA)
+            except Exception as error:  # the Space unreachable, a bad token, ...: keep serving the page
+                self.status = f"Recording failed: {error}"
+                time.sleep(60)
 
 
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, store: Store, **kwargs):
+    def __init__(self, *args, store: Store, recorder: Recorder | None, **kwargs):
         self.store = store
+        self.recorder = recorder
         super().__init__(*args, directory=str(store.out), **kwargs)
 
     def url(self, path: Path, mtime: int) -> str:
@@ -47,13 +84,14 @@ class Handler(SimpleHTTPRequestHandler):
         plan = self.store.plan()
         chosen = read_json(self.store.out / "chosen.json")
         voices = []
-        for voice in sorted(plan.profiles):
+        for voice in sorted(plan.voices):
             reference = self.store.reference(voice)
+            parts = plan.voices[voice]
             voices.append({
-                "voice": voice,
+                "voice": voice, "profile": parts["profile"], "ancestry": parts["ancestry"], "sex": parts["sex"],
                 "description": self.store.description(voice),
                 "cast": reference is not None,
-                "in_game": plan.profiles[voice].get("reference") is not None,
+                "in_game": plan.voices[voice].get("reference") is not None,
                 "chosen": chosen.get(voice),
                 "flag": self.store.queue.state(Queue.cast(voice)),
                 "refusal": self.store.queue.refusal(Queue.cast(voice)),
@@ -61,16 +99,22 @@ class Handler(SimpleHTTPRequestHandler):
                                for c in self.store.candidates(voice)],
             })
         clips = []
+        # Read once: per clip it would be a file read or a directory glob for each of
+        # thousands of clips.
+        directions = read_json(self.store.out / "directions.json")
+        flags = self.store.queue.states()
         for clip in sorted(plan.clips.values(), key=lambda c: c.order):
             take = self.store.take(clip.key)
             clips.append({
                 "key": clip.key, "voice": clip.voice, "line_id": clip.line_id, "text": clip.text, "scope": clip.scope,
-                "roles": clip.roles, "state": self.store.state(clip), "direction": self.store.direction(clip.key),
-                "refusal": self.store.queue.refusal(Queue.take(clip.key)),
+                "roles": clip.roles, "state": (state := self.store.state(clip, flags)), "direction": directions.get(clip.key, ""),
+                "refusal": self.store.queue.refusal(Queue.take(clip.key)) if state == "refused" else "",
                 "url": self.url(take["wav"], take["mtime"]) if take else None,
                 "cut_off": bool(take and take.get("finish_reason") == TRUNCATED),
             })
-        return {"model": plan.model, "voices": voices, "clips": clips}
+        recorder = self.recorder.status if self.recorder else \
+            "Not recording: set VOICE_GEN_SPACE and HF_TOKEN and restart the gallery."
+        return {"model": plan.model, "voices": voices, "clips": clips, "recorder": recorder}
 
     def send_json(self, data: object, status: int = 200) -> None:
         body = json.dumps(data).encode()
@@ -107,7 +151,7 @@ class Handler(SimpleHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 2) or b"{}")
         plan = self.store.plan()
         voice, key = str(body.get("voice", "")), str(body.get("key", ""))
-        if (voice and voice not in plan.profiles) or (key and key not in plan.clips):
+        if (voice and voice not in plan.voices) or (key and key not in plan.clips):
             self.send_error(400, "unknown voice or clip")
             return
         with LOCK:
@@ -187,7 +231,10 @@ def main() -> None:
     store = Store(args.out)
     if not store.plan_path.exists():
         raise SystemExit("No plan yet: run `pixi run voices --report` once to fetch one from the game.")
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, store=store))
+    recorder = Recorder(store) if SPACE and TOKEN else None
+    if recorder:
+        recorder.start()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), functools.partial(Handler, store=store, recorder=recorder))
     print(f"Live gallery: http://127.0.0.1:{args.port}/  (Ctrl+C to stop)", flush=True)
     server.serve_forever()
 
