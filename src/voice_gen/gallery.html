@@ -145,23 +145,39 @@ function clipCard(c) {
   return card;
 }
 
+// A cast takes a while and lands as new candidates below, so the button says what
+// is happening until they arrive rather than looking as if the click did nothing.
+function castButton(v) {
+  const busy = {queued: "Waiting to cast…", rendering: "Casting…"}[v.flag];
+  const button = el("button", {className: "primary", textContent: busy || "+ 3 candidates", disabled: !!busy});
+  button.onclick = () => {
+    button.disabled = true;
+    button.textContent = "Waiting to cast…";
+    post("/cast", {voice: v.voice, count: 3});
+  };
+  return button;
+}
+
 function castingCard(v) {
   const description = el("textarea", {rows: 2, value: v.description});
   const candidates = v.candidates.map(c => el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
+    el("strong", {textContent: `#${c.n}`}),
     el("audio", {controls: true, preload: "none", src: c.url}),
     c.n === v.chosen ? el("span", {className: "meta", textContent: "chosen"})
-      : el("button", {textContent: "✓ Use this voice", onclick: () => {
-          if (v.in_game && !confirm(`${v.voice} already has a voice in the game. Choosing a new one re-records all its lines; the old takes are dropped at export.`)) return;
-          post("/choose", {voice: v.voice, n: c.n}); }})));
+      : el("div", {className: "actions"},
+          el("button", {textContent: "✓ Use this voice", onclick: () => {
+            if (v.in_game && !confirm(`${v.voice} already has a voice in the game. Choosing a new one re-records all its lines; the old takes are dropped at export.`)) return;
+            post("/choose", {voice: v.voice, n: c.n}); }}),
+          el("button", {textContent: "✕ Delete", onclick: () => post("/discard", {voice: v.voice, n: c.n})}))));
   const flag = v.flag ? el("span", {className: `state ${v.flag}`, textContent: v.flag}) : null;
   return el("div", {className: "card casting"},
     el("div", {}, el("strong", {textContent: v.voice}),
-       el("div", {className: "meta", textContent: v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"}),
+       el("div", {className: "meta", textContent: `${v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"} · ${v.candidates.length} candidate(s), newest last`}),
        v.refusal ? el("div", {className: "warn", textContent: `Refused: ${v.refusal}`}) : null),
     flag || el("span"),
     el("div", {className: "actions"}, description,
        el("button", {textContent: "Save description", onclick: () => post("/casting", {voice: v.voice, text: description.value})}),
-       el("button", {className: "primary", textContent: "+ 3 candidates", onclick: () => post("/cast", {voice: v.voice, count: 3})})),
+       castButton(v)),
     el("div", {className: "candidates"}, ...candidates));
 }
 

@@ -3,6 +3,7 @@
     $VOICE_GEN_OUT/
       plan.zip                    the game's latest plan (plan.py)
       cast/<voice>/<n>.wav|.json  candidate voices from design mode, with how each was made
+      cast/<voice>/discarded/     candidates deleted in the gallery, kept so numbers are never reused
       chosen.json                 voice -> the candidate approved as its reference
       references/<voice>.flac     the game's current reference for a voice, unpacked from the plan
       takes/<voice>/<line>.wav|.json   the latest take of each clip, with its provenance
@@ -182,8 +183,19 @@ class Store:
         return sorted(found, key=lambda c: c["n"])
 
     def next_candidate(self, voice: str) -> int:
-        existing = [int(p.stem) for p in (self.out / "cast" / voice).glob("*.json")]
+        # Discarded ones count, so a number always names the same take.
+        directory = self.out / "cast" / voice
+        existing = [int(p.stem) for p in (*directory.glob("*.json"), *directory.glob("discarded/*.json"))]
         return max(existing, default=0) + 1
+
+    def discard_candidate(self, voice: str, n: int) -> None:
+        """Take a candidate out of the gallery, into `discarded/` rather than deleting it."""
+        directory = self.out / "cast" / voice
+        (directory / "discarded").mkdir(parents=True, exist_ok=True)
+        for suffix in (".wav", ".json"):
+            source = directory / f"{n}{suffix}"
+            if source.exists():
+                os.replace(source, directory / "discarded" / source.name)
 
     def chosen(self, voice: str) -> dict | None:
         """The candidate approved in the gallery as this voice, if it is still on disk."""
