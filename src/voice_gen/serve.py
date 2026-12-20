@@ -87,7 +87,9 @@ class Recorder(threading.Thread):
             except QuotaExhausted as spent:
                 wait = spent.retry_after + QUOTA_SLACK if spent.retry_after is not None else WAIT_FOR_QUOTA
                 until = time.strftime("%H:%M", time.localtime(time.time() + wait))
-                self.status = f"GPU allowance used up; recording resumes at {until}"
+                left = "" if spent.left is None else \
+                    f" ({spent.left:g}s left as of {time.strftime('%H:%M')})"
+                self.status = f"GPU allowance used up{left}; recording resumes at {until}"
                 time.sleep(wait)
             except SpaceUnavailable as down:
                 until = time.strftime("%H:%M", time.localtime(time.time() + space_wait))
