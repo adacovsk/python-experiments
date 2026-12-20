@@ -20,11 +20,16 @@ from pathlib import Path
 
 class QuotaExhausted(Exception):
     """The account's ZeroGPU allowance is spent for now. `retry_after` is the seconds
-    ZeroGPU says it will take to come back, or None when the message does not say."""
+    ZeroGPU says it will take to come back, and `left` the seconds it says are left
+    (negative once overdrawn); each is None when the message does not say.
 
-    def __init__(self, message: str, retry_after: float | None = None):
+    The refusal is the only place ZeroGPU reports what is left: Hugging Face offers no
+    API for it, so the figure is exact but only as of the last refused call."""
+
+    def __init__(self, message: str, retry_after: float | None = None, left: float | None = None):
         super().__init__(message)
         self.retry_after = retry_after
+        self.left = left
 
 
 class SpaceUnavailable(Exception):
@@ -40,6 +45,15 @@ class TakeFailed(Exception):
 QUOTA_MARKERS = ("quota", "GPU task aborted", "exceeded your")
 # ZeroGPU's "Try again in 2:27:52" (or "in 4:05").
 RETRY_AFTER = re.compile(r"try again in (?:(\d+):)?(\d+):(\d{2})", re.IGNORECASE)
+
+
+# ZeroGPU's "(52s requested vs. -26s left)", or "(59s left vs. 60s requested)".
+LEFT = re.compile(r"(-?\d+(?:\.\d+)?)s left", re.IGNORECASE)
+
+
+def seconds_left(message: str) -> float | None:
+    found = LEFT.search(message)
+    return float(found.group(1)) if found else None
 
 
 def retry_after(message: str) -> float | None:
@@ -77,7 +91,7 @@ class Space:
         except Exception as error:  # gradio_client raises AppError, httpx errors, ...
             message = str(error)
             if any(marker.lower() in message.lower() for marker in QUOTA_MARKERS):
-                raise QuotaExhausted(message, retry_after(message)) from error
+                raise QuotaExhausted(message, retry_after(message), seconds_left(message)) from error
             if unreachable(error):
                 raise SpaceUnavailable(message or type(error).__name__) from error
             raise TakeFailed(message) from error
