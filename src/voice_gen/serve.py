@@ -36,16 +36,22 @@ from pathlib import Path
 from build import Build
 import plan as plans
 from paths import OUTPUT, REPO, SPACE, token
-from space import QuotaExhausted
+from space import QuotaExhausted, SpaceUnavailable
 from store import Queue, Store, read_json, write_json
 
 HERE = Path(__file__).resolve().parent
 LOCK = threading.Lock()
 # The engine's finish reason for a take cut off at its frame budget.
 TRUNCATED = "length"
-# How long the recorder waits after the ZeroGPU allowance runs out before asking again.
-# A refused call costs nothing, and the allowance resets on its own schedule.
+# How long the recorder waits after the ZeroGPU allowance runs out before asking again,
+# when ZeroGPU does not say when it resets. A refused call costs nothing.
 WAIT_FOR_QUOTA = 15 * 60
+# Slack past the reset ZeroGPU names, so the next ask lands after it, not on it.
+QUOTA_SLACK = 60
+# How long the recorder waits for a Space that did not answer, doubling up to the cap:
+# a Space waking from sleep answers within minutes, one being rebuilt can take an hour.
+WAIT_FOR_SPACE = 60
+WAIT_FOR_SPACE_CAP = 30 * 60
 # How often an idle recorder looks for new work.
 POLL = 2
 # How often an unattended recorder asks the game checkout for a fresh plan, so
@@ -65,6 +71,7 @@ class Recorder(threading.Thread):
         self.planned = time.time()
 
     def run(self) -> None:
+        space_wait = WAIT_FOR_SPACE
         while True:
             try:
                 if self.auto and time.time() - self.planned > REPLAN:
@@ -76,10 +83,18 @@ class Recorder(threading.Thread):
                 if not self.build.drain() and not (self.auto and self.build.auto_step()):
                     time.sleep(POLL)
                 self.status = ""
-            except QuotaExhausted:
-                until = time.strftime("%H:%M", time.localtime(time.time() + WAIT_FOR_QUOTA))
-                self.status = f"GPU allowance used up; trying again at {until}"
-                time.sleep(WAIT_FOR_QUOTA)
+                space_wait = WAIT_FOR_SPACE
+            except QuotaExhausted as spent:
+                wait = spent.retry_after + QUOTA_SLACK if spent.retry_after is not None else WAIT_FOR_QUOTA
+                until = time.strftime("%H:%M", time.localtime(time.time() + wait))
+                self.status = f"GPU allowance used up; recording resumes at {until}"
+                time.sleep(wait)
+            except SpaceUnavailable as down:
+                until = time.strftime("%H:%M", time.localtime(time.time() + space_wait))
+                self.status = f"The Space is not answering ({down}); trying again at {until}"
+                self.build.space = None  # reconnect: a Space back from sleep or a rebuild needs a fresh client
+                time.sleep(space_wait)
+                space_wait = min(space_wait * 2, WAIT_FOR_SPACE_CAP)
             except Exception as error:  # the Space unreachable, a bad token, ...: keep serving the page
                 self.status = f"Recording failed: {error}"
                 self.build.space = None  # reconnect next time, with a freshly read token

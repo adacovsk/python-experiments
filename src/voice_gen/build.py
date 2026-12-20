@@ -42,7 +42,7 @@ from pathlib import Path
 
 import plan as plans
 from paths import OUTPUT, REPO, SPACE, token
-from space import QuotaExhausted, Space, TakeFailed
+from space import QuotaExhausted, Space, SpaceUnavailable, TakeFailed
 from store import TEMPERATURE, TOP_P, Queue, Store, read_json, write_atomically, write_json
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
@@ -197,7 +197,7 @@ class Build:
                         self.store.queue.refuse(claimed, name, f"cast {clip.voice} first")
                         continue
                 self.store.queue.done(claimed)
-            except QuotaExhausted:
+            except (QuotaExhausted, SpaceUnavailable):
                 self.store.queue.release(claimed, name)
                 raise
             except TakeFailed as failure:
@@ -343,6 +343,8 @@ def main() -> None:
             build.drain()
     except QuotaExhausted as spent:
         print(f"ZeroGPU allowance used up: {spent}\nRe-run the same command once it resets to continue.", flush=True)
+    except SpaceUnavailable as down:
+        print(f"The Space is not answering: {down}\nRe-run the same command once it is up to continue.", flush=True)
 
     if args.export:
         export(store, args.repo)
