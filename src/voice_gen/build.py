@@ -47,6 +47,11 @@ from store import TEMPERATURE, TOP_P, Queue, Store, read_json, write_atomically,
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
 CANDIDATES = 1
+# What an accent preview speaks: the English of the game's casting line, which every
+# ancestry with a language gives in its own words (`casting_line` in the game's
+# voice_profiles.json), so a candidate and its preview say the same thing.
+CASTING_LINE_ENGLISH = ("Well met, traveller. The roads are quiet today, but keep your wits about you; "
+                        "not everything out there is friendly.")
 # Every take is levelled to speech loudness as it is saved. Design mode returns
 # voices anywhere from about -20 to -40 dBFS, and a clone keeps its reference's
 # level, so one quiet reference would make every line of that voice quiet. A plain
@@ -105,14 +110,29 @@ class Build:
         if info["model"] != pinned:
             raise SystemExit(f"The Space runs {info['model']}, the game pins {pinned}; takes would be refused at ingest.")
 
+    def english_line(self, voice: str) -> str:
+        """The voice's longest line, generic if it has any: what a candidate speaks when the
+        game gives no casting line."""
+        clips = [c for c in self.store.plan().clips.values() if c.voice == voice]
+        return max(clips, key=lambda c: (c.scope == plans.GENERIC, len(c.text))).text if clips else ""
+
+    def accent(self, voice: str) -> str:
+        """The direction every line in `voice` is cloned with ("speaking with a thick Persian accent")."""
+        return self.store.plan().voices[voice].get("accent_direction", "")
+
+    def previewed(self, voice: str) -> bool:
+        """Whether candidates of `voice` get an accent preview: they are cast speaking the
+        accent's own language, so the candidate alone carries no English and no accent."""
+        parts = self.store.plan().voices[voice]
+        return bool(parts.get("casting_transcript") and parts.get("accent_direction"))
+
     def cast(self, voice: str) -> None:
         """One more candidate voice for `voice`. It speaks the plan's casting line, which is in the
-        accent's own language when the game gives one, else the voice's longest line, generic if any."""
+        accent's own language when the game gives one, else the voice's longest line, generic if any.
+        A candidate cast in another language is then previewed: an English line cloned from it with
+        the accent direction, as every take in that voice will be."""
         current = self.store.plan()
-        transcript = current.voices[voice].get("casting_transcript", "")
-        if not transcript:
-            clips = [c for c in current.clips.values() if c.voice == voice]
-            transcript = max(clips, key=lambda c: (c.scope == plans.GENERIC, len(c.text))).text
+        transcript = current.voices[voice].get("casting_transcript", "") or self.english_line(voice)
         description = self.store.description(voice)
         audio, info = self.need_space().cast(description, transcript, TEMPERATURE, TOP_P)
         self.check_model(info)
@@ -125,6 +145,30 @@ class Build:
             "generated_at": now(), "pcm_sha256": pcm_sha256(audio),
         })
         write_atomically(base.with_suffix(".wav"), audio)
+        if self.previewed(voice):
+            # The candidate is kept even if its preview fails: the preview can be asked again.
+            try:
+                self.preview(voice, n)
+            except TakeFailed as failure:
+                self.store.queue.mark_refused(Queue.preview(voice, n), str(failure))
+
+    def preview(self, voice: str, n: int) -> bool:
+        """The accent preview of candidate `n`: the casting line in English, cloned from the
+        candidate with the accent direction. False when there is no such candidate."""
+        candidate = next((c for c in self.store.candidates(voice) if c["n"] == n), None)
+        text = CASTING_LINE_ENGLISH
+        if candidate is None:
+            return False
+        direction = self.accent(voice)
+        audio, info = self.need_space().clone(candidate["wav"], candidate["transcript"], text, direction,
+                                              TEMPERATURE, TOP_P)
+        self.check_model(info)
+        self.store.save_preview(voice, n, level(audio), {
+            "voice_key": voice, "candidate": n, "text": text, "direction": direction,
+            "sampling": info["sampling"], "model": info["model"], "reference_pcm_sha256": candidate["pcm_sha256"],
+            "generated_at": now(), "frames": info.get("frames"), "finish_reason": info.get("finish_reason"),
+        })
+        return True
 
     def record(self, clip: plans.Clip) -> bool:
         """A take of `clip`, cloned from its voice's reference. False when the voice is not cast."""
@@ -133,8 +177,7 @@ class Build:
             return False
         # The voice's accent first ("speaking with a thick Persian accent"): cloning
         # carries an accent only faintly without it. Then the line's own direction.
-        accent = self.store.plan().voices[clip.voice].get("accent_direction", "")
-        direction = ", ".join(part for part in (accent, self.store.direction(clip.key)) if part)
+        direction = ", ".join(part for part in (self.accent(clip.voice), self.store.direction(clip.key)) if part)
         audio, info = self.need_space().clone(reference["wav"], reference["transcript"], clip.text, direction,
                                               TEMPERATURE, TOP_P)
         self.check_model(info)
@@ -147,23 +190,53 @@ class Build:
         })
         return True
 
+    def missing_previews(self, flags: dict[str, str] | None = None):
+        """(voice, n) of every candidate that should have an accent preview and has none,
+        apart from ones whose preview failed."""
+        flags = self.store.queue.states() if flags is None else flags
+        for voice in sorted(self.store.plan().voices):
+            if self.previewed(voice):
+                for c in self.store.candidates(voice):
+                    if self.store.preview(voice, c["n"]) is None and flags.get(Queue.preview(voice, c["n"])) != "refused":
+                        yield voice, c["n"]
+
+    def finish_previews(self) -> None:
+        """Make every missing accent preview, before any new candidate."""
+        for voice, n in list(self.missing_previews()):
+            try:
+                self.preview(voice, n)
+                print(f"preview {voice}: candidate {n}", flush=True)
+            except TakeFailed as failure:
+                self.store.queue.mark_refused(Queue.preview(voice, n), str(failure))
+
     def auto_step(self) -> bool:
         """One step of voicing everything unattended, or False when nothing is left.
 
-        Every voice without a candidate gets one. Choosing a voice stays a person's
-        call in the gallery: only a voice someone has chosen has its missing or
-        stale lines recorded, generic lines first, a whole voice at a time. With
-        both kinds of work waiting it alternates, so a voice just chosen starts
-        recording before every other voice has its candidate. Something that fails
-        is marked refused and skipped, as a flag would be."""
+        Every candidate cast in another language gets its accent preview first, so
+        none waits without its English while the next is cast. Every voice without a
+        candidate gets one. Choosing a voice stays a person's call in the gallery:
+        only a voice someone has chosen has its missing or stale lines recorded,
+        generic lines first, a whole voice at a time. With both kinds of work waiting
+        it alternates, so a voice just chosen starts recording before every other
+        voice has its candidate. Something that fails is marked refused and skipped,
+        as a flag would be."""
         current = self.store.plan()
         flags = self.store.queue.states()
         cast = next((v for v in sorted(current.voices)
                      if not self.store.candidates(v) and flags.get(Queue.cast(v)) != "refused"), None)
+        preview = next(self.missing_previews(flags), None)
         take = next((c for c in sorted(current.clips.values(), key=lambda c: c.order)
                      if self.store.reference(c.voice) is not None
                      and self.store.state(c, flags) in ("missing", "stale")), None)
         self.casting_turn = not self.casting_turn
+        if preview:
+            # Before anything else: a candidate is judged by its English, so none is left
+            # without it while the next is cast (the allowance can run out between the two).
+            try:
+                self.preview(*preview)
+            except TakeFailed as failure:
+                self.store.queue.mark_refused(Queue.preview(*preview), str(failure))
+            return True
         if cast and (self.casting_turn or take is None):
             try:
                 self.cast(cast)
@@ -192,6 +265,11 @@ class Build:
                 if kind == "cast" and rest in current.voices:
                     for _ in range(int(request.get("count", 1))):
                         self.cast(rest)
+                elif kind == "preview":
+                    voice, _, n = rest.rpartition("~")
+                    if voice not in current.voices or not n.isdigit() or not self.preview(voice, int(n)):
+                        self.store.queue.refuse(claimed, name, "no such candidate")
+                        continue
                 elif kind == "take" and (clip := current.clips.get(rest.replace("~", "/", 1))):
                     if not self.record(clip):
                         self.store.queue.refuse(claimed, name, f"cast {clip.voice} first")
@@ -327,6 +405,8 @@ def main() -> None:
         todo = []
 
     try:
+        if args.cast:
+            build.finish_previews()  # a candidate cast before the allowance ran out gets its English first
         for voice in args.cast:
             for i in range(args.candidates):
                 build.drain()
