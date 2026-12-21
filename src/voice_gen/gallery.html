@@ -162,20 +162,18 @@ function castButton(v) {
 // A voice cast in its accent's own language says nothing about how its English will
 // sound, so each candidate also has an English line cloned from it with the accent
 // direction, as every take in that voice will be: the accent is heard before choosing.
+// It is made once, on its own; a failure shows its reason and is not tried again.
 function previewBlock(v, c) {
-  const busy = {queued: "Waiting to record…", rendering: "Recording…"}[c.preview_flag];
   const block = el("div", {className: "preview"},
     el("div", {className: "meta", textContent: "In English, with the accent:"}));
   if (c.preview) {
     block.append(el("audio", {controls: true, preload: "none", src: c.preview.url, title: c.preview.text}));
     if (c.preview.cut_off) block.append(el("div", {className: "warn", textContent: "Cut off at the frame budget."}));
-  } else if (!busy) {
-    block.append(el("div", {className: "meta", textContent: c.preview_refusal ? "" : "not made yet"}));
+  } else if (c.preview_error) {
+    block.append(el("div", {className: "warn", textContent: `Failed: ${c.preview_error}`}));
+  } else {
+    block.append(el("div", {className: "meta", textContent: "not made yet"}));
   }
-  if (c.preview_refusal) block.append(el("div", {className: "warn", textContent: `Refused: ${c.preview_refusal}`}));
-  const button = el("button", {textContent: busy || (c.preview ? "↻ Redo English" : "Make English"), disabled: !!busy});
-  button.onclick = () => { button.disabled = true; button.textContent = "Waiting to record…"; post("/preview", {voice: v.voice, n: c.n}); };
-  block.append(el("div", {className: "actions"}, button));
   return block;
 }
 

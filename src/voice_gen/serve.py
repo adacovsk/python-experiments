@@ -12,7 +12,6 @@ With `--auto` it also casts every voice and records the lines of chosen voices, 
 
   POST /queue      flag a line for a new take (or un-flag it)
   POST /cast       ask for more candidate voices
-  POST /preview    ask for a candidate's accent preview again (an English line in the voice's accent)
   POST /choose     approve a candidate as the voice every line is cloned from
   POST /discard    delete a candidate that is not the chosen one
   POST /review     approve (or un-approve) takes; only approved takes are exported
@@ -123,8 +122,8 @@ class Handler(SimpleHTTPRequestHandler):
             "preview": {"url": self.url(preview["wav"], preview["mtime"]), "text": preview["text"],
                         "direction": preview["direction"], "cut_off": preview.get("finish_reason") == TRUNCATED}
             if preview else None,
-            "preview_flag": self.store.queue.state(name),
-            "preview_refusal": self.store.queue.refusal(name),
+            # One try each: a failure is shown with its reason, not tried again.
+            "preview_error": self.store.queue.refusal(name),
         }
 
     def snapshot(self) -> dict:
@@ -190,7 +189,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = {"/queue": self.post_queue, "/cast": self.post_cast, "/choose": self.post_choose,
-                 "/review": self.post_review, "/preview": self.post_preview, "/discard": self.post_discard, "/direction": self.post_direction, "/casting": self.post_casting}
+                 "/review": self.post_review, "/discard": self.post_discard, "/direction": self.post_direction, "/casting": self.post_casting}
         handler = route.get(self.path.split("?", 1)[0])
         if handler is None:
             self.send_error(404)
@@ -213,14 +212,6 @@ class Handler(SimpleHTTPRequestHandler):
 
     def post_cast(self, body: dict, voice: str, _key: str) -> None:
         self.store.queue.flag(Queue.cast(voice), {"count": max(1, min(5, int(body.get("count", 1))))})
-        self.send_json({})
-
-    def post_preview(self, body: dict, voice: str, _key: str) -> None:
-        n = int(body.get("n", 0))
-        if not any(c["n"] == n for c in self.store.candidates(voice)):
-            self.send_error(400, "no such candidate")
-            return
-        self.store.queue.flag(Queue.preview(voice, n))
         self.send_json({})
 
     def post_choose(self, body: dict, voice: str, _key: str) -> None:
