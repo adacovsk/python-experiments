@@ -146,7 +146,9 @@ class Build:
         })
         write_atomically(base.with_suffix(".wav"), audio)
         if self.previewed(voice):
-            # The candidate is kept even if its preview fails: the preview can be asked again.
+            # One try: a failure is recorded on the candidate, shown in the gallery and not
+            # tried again. The candidate is kept either way. An allowance that runs out here
+            # is no try: the Space made nothing, so the preview is made once it resets.
             try:
                 self.preview(voice, n)
             except TakeFailed as failure:
@@ -265,11 +267,6 @@ class Build:
                 if kind == "cast" and rest in current.voices:
                     for _ in range(int(request.get("count", 1))):
                         self.cast(rest)
-                elif kind == "preview":
-                    voice, _, n = rest.rpartition("~")
-                    if voice not in current.voices or not n.isdigit() or not self.preview(voice, int(n)):
-                        self.store.queue.refuse(claimed, name, "no such candidate")
-                        continue
                 elif kind == "take" and (clip := current.clips.get(rest.replace("~", "/", 1))):
                     if not self.record(clip):
                         self.store.queue.refuse(claimed, name, f"cast {clip.voice} first")
