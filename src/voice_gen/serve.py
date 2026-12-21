@@ -11,8 +11,8 @@ With `--auto` it also casts every voice and records the lines of chosen voices, 
 (Build.auto_step), and asks the game for a fresh plan once a day.
 
   POST /queue      flag a line for a new take (or un-flag it)
-  POST /cast       ask for more candidate voices
-  POST /choose     approve a candidate as the voice every line is cloned from
+  POST /cast       ask for more candidate voices, or cancel one still waiting (`cancel`)
+  POST /choose     approve a candidate as the voice every line is cloned from, or undo that (`n` 0)
   POST /discard    delete a candidate that is not the chosen one
   POST /review     approve (or un-approve) takes; only approved takes are exported
   POST /direction  set a line's acting direction, optionally flagging a new take
@@ -211,15 +211,30 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json({})
 
     def post_cast(self, body: dict, voice: str, _key: str) -> None:
-        self.store.queue.flag(Queue.cast(voice), {"count": max(1, min(5, int(body.get("count", 1))))})
+        name = Queue.cast(voice)
+        if body.get("cancel"):
+            # Only a candidate still waiting: one being cast is already spending GPU time.
+            if self.store.queue.state(name) == "rendering":
+                self.send_error(409, "already being cast; delete the candidate once it arrives")
+                return
+            self.store.queue.unflag(name)
+        else:
+            self.store.queue.flag(name, {"count": max(1, min(5, int(body.get("count", 1))))})
         self.send_json({})
 
     def post_choose(self, body: dict, voice: str, _key: str) -> None:
         n = int(body.get("n", 0))
+        chosen = read_json(self.store.out / "chosen.json")
+        if n == 0:
+            # Undo a choice: no lines are cloned from this voice until one is chosen again
+            # (the game's own voice, if it has one, is used meanwhile).
+            chosen.pop(voice, None)
+            write_json(self.store.out / "chosen.json", chosen)
+            self.send_json({})
+            return
         if not any(c["n"] == n for c in self.store.candidates(voice)):
             self.send_error(400, "no such candidate")
             return
-        chosen = read_json(self.store.out / "chosen.json")
         chosen[voice] = n
         write_json(self.store.out / "chosen.json", chosen)
         self.send_json({})

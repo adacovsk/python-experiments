@@ -148,15 +148,19 @@ function clipCard(c) {
 
 // A cast takes a while and lands as new candidates below, so the button says what
 // is happening until they arrive rather than looking as if the click did nothing.
+// A candidate still waiting can be cancelled before it spends any GPU time.
 function castButton(v) {
   const busy = {queued: "Waiting to cast…", rendering: "Casting…"}[v.flag];
   const button = el("button", {className: "primary", textContent: busy || "+ 1 candidate", disabled: !!busy});
+  const cancel = el("button", {textContent: "Cancel", hidden: v.flag !== "queued",
+                               onclick: () => { cancel.hidden = true; post("/cast", {voice: v.voice, cancel: true}); }});
   button.onclick = () => {
     button.disabled = true;
     button.textContent = "Waiting to cast…";
+    cancel.hidden = false;
     post("/cast", {voice: v.voice, count: 1});
   };
-  return button;
+  return el("span", {}, button, " ", cancel);
 }
 
 // A voice cast in its accent's own language says nothing about how its English will
@@ -188,7 +192,9 @@ function castingCard(v) {
            el("div", {className: "meta", textContent: "As cast, in its own language:"}),
            el("audio", {controls: true, preload: "none", src: c.url}))]
       : [el("audio", {controls: true, preload: "none", src: c.url})]),
-    c.n === v.chosen ? el("span", {className: "meta", textContent: "chosen"})
+    // A choice can be undone: until one is chosen again, no lines are cloned from this voice.
+    c.n === v.chosen ? el("div", {className: "actions"}, el("span", {className: "meta", textContent: "chosen"}),
+                          el("button", {textContent: "Undo choice", onclick: () => post("/choose", {voice: v.voice, n: 0})}))
       : el("div", {className: "actions"},
           el("button", {textContent: "✓ Use this voice", onclick: () => {
             if (v.in_game && !confirm(`${v.voice} already has a voice in the game. Choosing a new one re-records all its lines; the old takes are dropped at export.`)) return;
