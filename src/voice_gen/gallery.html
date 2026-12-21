@@ -163,6 +163,7 @@ function castButton(v) {
 // sound, so each candidate also has an English line cloned from it with the accent
 // direction, as every take in that voice will be: the accent is heard before choosing.
 // It is made once, on its own; a failure shows its reason and is not tried again.
+// The English leads the candidate, because it is the clip a reviewer can judge.
 function previewBlock(v, c) {
   const block = el("div", {className: "preview"},
     el("div", {className: "meta", textContent: "In English, with the accent:"}));
@@ -181,8 +182,12 @@ function castingCard(v) {
   const description = el("textarea", {rows: 2, value: v.description});
   const candidates = v.candidates.map(c => el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
     el("strong", {textContent: `#${c.n}`}),
-    el("audio", {controls: true, preload: "none", src: c.url}),
-    v.previewed ? previewBlock(v, c) : null,
+    ...(v.previewed
+      ? [previewBlock(v, c),
+         el("div", {className: "preview"},
+           el("div", {className: "meta", textContent: "As cast, in its own language:"}),
+           el("audio", {controls: true, preload: "none", src: c.url}))]
+      : [el("audio", {controls: true, preload: "none", src: c.url})]),
     c.n === v.chosen ? el("span", {className: "meta", textContent: "chosen"})
       : el("div", {className: "actions"},
           el("button", {textContent: "✓ Use this voice", onclick: () => {
