@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import plan as plans
-from paths import OUTPUT, REPO, SPACE, token
+from paths import OUTPUT, REPO, SPACE, pixi, token
 from space import QuotaExhausted, Space, SpaceUnavailable, TakeFailed
 from store import TEMPERATURE, TOP_P, Queue, Store, read_json, write_atomically, write_json
 
@@ -350,7 +350,7 @@ def export(store: Store, repo: Path) -> None:
         archive.writestr("takes.json", json.dumps({"format": plans.FORMAT, "references": references, "takes": takes}, indent=2))
         for member, data in sorted(audio.items()):
             archive.writestr(member, data)
-    command = ["pixi", "run", "--manifest-path", str(repo / "pixi.toml"), "voice-takes", "ingest", str(package)]
+    command = [pixi(), "run", "--manifest-path", str(repo / "pixi.toml"), "voice-takes", "ingest", str(package)]
     if recast:
         # A voice approved here replaces one the game already has: its old takes go.
         command.append("--recast")

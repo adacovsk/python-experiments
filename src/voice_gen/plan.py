@@ -15,6 +15,8 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from paths import pixi
+
 # The game's plan / export layout version (`voice_studio_core.FORMAT`).
 FORMAT = 1
 MODEL_REPO = "fishaudio/drama-3"
@@ -59,7 +61,7 @@ def refresh(repo: Path, destination: Path) -> Plan:
     """Ask the checkout for a fresh plan, then read it."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
-        ["pixi", "run", "--manifest-path", str(repo / "pixi.toml"), "voice-takes", "plan", str(destination)],
+        [pixi(), "run", "--manifest-path", str(repo / "pixi.toml"), "voice-takes", "plan", str(destination)],
         cwd=repo, capture_output=True, text=True,
     )
     if result.returncode != 0:
