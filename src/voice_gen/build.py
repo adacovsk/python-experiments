@@ -402,8 +402,10 @@ def main() -> None:
         todo = []
 
     try:
-        if args.cast:
-            build.finish_previews()  # a candidate cast before the allowance ran out gets its English first
+        if args.cast or todo:
+            # Every run that spends GPU time finishes the English of cast candidates first:
+            # a candidate is judged by its English, not by the language it was cast in.
+            build.finish_previews()
         for voice in args.cast:
             for i in range(args.candidates):
                 build.drain()
