@@ -4,6 +4,8 @@
       plan.zip                    the game's latest plan (plan.py)
       cast/<voice>/<n>.wav|.json  candidate voices from design mode, with how each was made
       cast/<voice>/discarded/     candidates deleted in the gallery, kept so numbers are never reused
+      cast/<voice>/preview/<n>.wav|.json  an English line cloned from a candidate cast in another
+                                  language, with the voice's accent, so the accent is heard before choosing
       chosen.json                 voice -> the candidate approved as its reference
       references/<voice>.flac     the game's current reference for a voice, unpacked from the plan
       takes/<voice>/<line>.wav|.json   the latest take of each clip, with its provenance
@@ -74,6 +76,10 @@ class Queue:
     @staticmethod
     def cast(voice: str) -> str:
         return f"cast~{voice}"
+
+    @staticmethod
+    def preview(voice: str, n: int) -> str:
+        return f"preview~{voice}~{n}"
 
     def flag(self, name: str, request: dict | None = None) -> None:
         (self.directory / f"{name}@refused").unlink(missing_ok=True)
@@ -183,8 +189,25 @@ class Store:
         for meta in (self.out / "cast" / voice).glob("*.json"):
             wav = meta.with_suffix(".wav")
             if wav.exists():
-                found.append({**json.loads(meta.read_text()), "n": int(meta.stem), "wav": wav, "mtime": wav.stat().st_mtime_ns})
+                found.append({**json.loads(meta.read_text()), "n": int(meta.stem), "wav": wav, "mtime": wav.stat().st_mtime_ns,
+                              "preview": self.preview(voice, int(meta.stem))})
         return sorted(found, key=lambda c: c["n"])
+
+    def preview_paths(self, voice: str, n: int) -> tuple[Path, Path]:
+        base = self.out / "cast" / voice / "preview" / str(n)
+        return base.with_suffix(".wav"), base.with_suffix(".json")
+
+    def preview(self, voice: str, n: int) -> dict | None:
+        """The accented English line cloned from candidate `n` of `voice`, if one was made."""
+        wav, meta = self.preview_paths(voice, n)
+        if not (wav.exists() and meta.exists()):
+            return None
+        return {**json.loads(meta.read_text()), "wav": wav, "mtime": wav.stat().st_mtime_ns}
+
+    def save_preview(self, voice: str, n: int, wav_bytes: bytes, record: dict) -> None:
+        wav, meta = self.preview_paths(voice, n)
+        write_json(meta, record)
+        write_atomically(wav, wav_bytes)
 
     def next_candidate(self, voice: str) -> int:
         # Discarded ones count, so a number always names the same take.
@@ -200,6 +223,11 @@ class Store:
             source = directory / f"{n}{suffix}"
             if source.exists():
                 os.replace(source, directory / "discarded" / source.name)
+        for source in self.preview_paths(voice, n):
+            if source.exists():
+                (directory / "discarded" / "preview").mkdir(parents=True, exist_ok=True)
+                os.replace(source, directory / "discarded" / "preview" / source.name)
+        self.queue.unflag(Queue.preview(voice, n))
 
     def chosen(self, voice: str) -> dict | None:
         """The candidate approved in the gallery as this voice, if it is still on disk."""

@@ -12,6 +12,7 @@ With `--auto` it also casts every voice and records the lines of chosen voices, 
 
   POST /queue      flag a line for a new take (or un-flag it)
   POST /cast       ask for more candidate voices
+  POST /preview    ask for a candidate's accent preview again (an English line in the voice's accent)
   POST /choose     approve a candidate as the voice every line is cloned from
   POST /discard    delete a candidate that is not the chosen one
   POST /review     approve (or un-approve) takes; only approved takes are exported
@@ -113,6 +114,19 @@ class Handler(SimpleHTTPRequestHandler):
         # The mtime busts the browser's cache when a take is replaced in place.
         return f"/{path.relative_to(self.store.out).as_posix()}?v={mtime}"
 
+    def candidate(self, voice: str, c: dict) -> dict:
+        """A candidate as the page shows it, with its accent preview when it has one."""
+        preview = c["preview"]
+        name = Queue.preview(voice, c["n"])
+        return {
+            "n": c["n"], "url": self.url(c["wav"], c["mtime"]), "transcript": c["transcript"],
+            "preview": {"url": self.url(preview["wav"], preview["mtime"]), "text": preview["text"],
+                        "direction": preview["direction"], "cut_off": preview.get("finish_reason") == TRUNCATED}
+            if preview else None,
+            "preview_flag": self.store.queue.state(name),
+            "preview_refusal": self.store.queue.refusal(name),
+        }
+
     def snapshot(self) -> dict:
         plan = self.store.plan()
         chosen = read_json(self.store.out / "chosen.json")
@@ -128,8 +142,8 @@ class Handler(SimpleHTTPRequestHandler):
                 "chosen": chosen.get(voice),
                 "flag": self.store.queue.state(Queue.cast(voice)),
                 "refusal": self.store.queue.refusal(Queue.cast(voice)),
-                "candidates": [{"n": c["n"], "url": self.url(c["wav"], c["mtime"]), "transcript": c["transcript"]}
-                               for c in self.store.candidates(voice)],
+                "previewed": bool(parts.get("casting_transcript") and parts.get("accent_direction")),
+                "candidates": [self.candidate(voice, c) for c in self.store.candidates(voice)],
             })
         clips = []
         # Read once: per clip it would be a file read or a directory glob for each of
@@ -176,7 +190,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = {"/queue": self.post_queue, "/cast": self.post_cast, "/choose": self.post_choose,
-                 "/review": self.post_review, "/discard": self.post_discard, "/direction": self.post_direction, "/casting": self.post_casting}
+                 "/review": self.post_review, "/preview": self.post_preview, "/discard": self.post_discard, "/direction": self.post_direction, "/casting": self.post_casting}
         handler = route.get(self.path.split("?", 1)[0])
         if handler is None:
             self.send_error(404)
@@ -199,6 +213,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def post_cast(self, body: dict, voice: str, _key: str) -> None:
         self.store.queue.flag(Queue.cast(voice), {"count": max(1, min(5, int(body.get("count", 1))))})
+        self.send_json({})
+
+    def post_preview(self, body: dict, voice: str, _key: str) -> None:
+        n = int(body.get("n", 0))
+        if not any(c["n"] == n for c in self.store.candidates(voice)):
+            self.send_error(400, "no such candidate")
+            return
+        self.store.queue.flag(Queue.preview(voice, n))
         self.send_json({})
 
     def post_choose(self, body: dict, voice: str, _key: str) -> None:

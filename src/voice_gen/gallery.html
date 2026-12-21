@@ -40,6 +40,7 @@
   .candidates { display: flex; flex-wrap: wrap; gap: 10px; grid-column: 1 / -1; }
   .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
   .candidate.chosen { border-color: var(--ok); }
+  .preview { display: grid; gap: 2px; }
   .empty { color: var(--muted); padding: 24px 0; }
 .recorder { flex-basis: 100%; }
 .more { display:block; margin:16px auto; }
@@ -158,11 +159,32 @@ function castButton(v) {
   return button;
 }
 
+// A voice cast in its accent's own language says nothing about how its English will
+// sound, so each candidate also has an English line cloned from it with the accent
+// direction, as every take in that voice will be: the accent is heard before choosing.
+function previewBlock(v, c) {
+  const busy = {queued: "Waiting to record…", rendering: "Recording…"}[c.preview_flag];
+  const block = el("div", {className: "preview"},
+    el("div", {className: "meta", textContent: "In English, with the accent:"}));
+  if (c.preview) {
+    block.append(el("audio", {controls: true, preload: "none", src: c.preview.url, title: c.preview.text}));
+    if (c.preview.cut_off) block.append(el("div", {className: "warn", textContent: "Cut off at the frame budget."}));
+  } else if (!busy) {
+    block.append(el("div", {className: "meta", textContent: c.preview_refusal ? "" : "not made yet"}));
+  }
+  if (c.preview_refusal) block.append(el("div", {className: "warn", textContent: `Refused: ${c.preview_refusal}`}));
+  const button = el("button", {textContent: busy || (c.preview ? "↻ Redo English" : "Make English"), disabled: !!busy});
+  button.onclick = () => { button.disabled = true; button.textContent = "Waiting to record…"; post("/preview", {voice: v.voice, n: c.n}); };
+  block.append(el("div", {className: "actions"}, button));
+  return block;
+}
+
 function castingCard(v) {
   const description = el("textarea", {rows: 2, value: v.description});
   const candidates = v.candidates.map(c => el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
     el("strong", {textContent: `#${c.n}`}),
     el("audio", {controls: true, preload: "none", src: c.url}),
+    v.previewed ? previewBlock(v, c) : null,
     c.n === v.chosen ? el("span", {className: "meta", textContent: "chosen"})
       : el("div", {className: "actions"},
           el("button", {textContent: "✓ Use this voice", onclick: () => {
