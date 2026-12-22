@@ -226,16 +226,18 @@ class Build:
 
         Every candidate cast in another language gets its accent preview first, so
         none waits without its English while the next is cast. Every voice without a
-        candidate gets one. Choosing a voice stays a person's call in the gallery:
-        only a voice someone has chosen has its missing or stale lines recorded,
-        generic lines first, a whole voice at a time. With both kinds of work waiting
+        candidate gets one, unless it uses another voice's candidate. Choosing a voice
+        stays a person's call in the gallery: only a voice someone has chosen (or set
+        to use another's candidate) has its missing or stale lines recorded, generic
+        lines first, a whole voice at a time. With both kinds of work waiting
         it alternates, so a voice just chosen starts recording before every other
         voice has its candidate. Something that fails is marked refused and skipped,
         as a flag would be."""
         current = self.store.plan()
         flags = self.store.queue.states()
         cast = next((v for v in sorted(current.voices)
-                     if not self.store.candidates(v) and flags.get(Queue.cast(v)) != "refused"), None)
+                     if not self.store.candidates(v) and not self.store.override(v)
+                     and flags.get(Queue.cast(v)) != "refused"), None)
         preview = next(self.missing_previews(flags), None)
         take = next((c for c in sorted(current.clips.values(), key=lambda c: c.order)
                      if self.store.reference(c.voice) is not None

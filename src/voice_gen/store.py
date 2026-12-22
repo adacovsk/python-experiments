@@ -7,6 +7,7 @@
       cast/<voice>/preview/<n>.wav|.json  an English line cloned from a candidate cast in another
                                   language, with the voice's accent, so the accent is heard before choosing
       chosen.json                 voice -> the candidate approved as its reference
+      overrides.json              voice -> {voice, n}: another voice's candidate used in place of its own
       references/<voice>.flac     the game's current reference for a voice, unpacked from the plan
       takes/<voice>/<line>.wav|.json   the latest take of each clip, with its provenance
       replaced/<voice>/<line>.<stamp>.wav  takes a regeneration replaced
@@ -234,15 +235,32 @@ class Store:
         n = read_json(self.out / "chosen.json").get(voice)
         return next((c for c in self.candidates(voice) if c["n"] == n), None)
 
+    def override(self, voice: str) -> dict | None:
+        """The other voice's candidate that `voice` uses in place of its own, if one is set
+        and still on disk; the candidate's record plus `source`, the voice it was cast for."""
+        found = read_json(self.out / "overrides.json").get(voice)
+        if not found:
+            return None
+        candidate = next((c for c in self.candidates(found["voice"]) if c["n"] == found["n"]), None)
+        return {**candidate, "source": found["voice"]} if candidate else None
+
+    def overridden_by(self, voice: str, n: int) -> list[str]:
+        """The voices that use candidate `n` of `voice` in place of their own."""
+        return sorted(target for target, found in read_json(self.out / "overrides.json").items()
+                      if found == {"voice": voice, "n": n})
+
     def reference(self, voice: str) -> dict | None:
-        """The voice every take of `voice` is cloned from: a candidate approved here, else
-        the game's own. `{wav, transcript, pcm_sha256, record}`; `record` is the reference
-        record to export, None when the game already has it."""
-        chosen = self.chosen(voice)
+        """The voice every take of `voice` is cloned from: another voice's candidate it is set
+        to use, else a candidate approved here, else the game's own. `{wav, transcript,
+        pcm_sha256, record}`; `record` is the reference record to export, None when the game
+        already has it."""
+        chosen = self.override(voice) or self.chosen(voice)
         game = self.plan().voices.get(voice, {}).get("reference")
         if chosen and (game is None or chosen["pcm_sha256"] != game["pcm_sha256"]):
             record = {k: chosen[k] for k in ("voice_key", "transcript", "casting_description", "origin", "sampling",
                                              "model", "generated_at", "pcm_sha256")}
+            # The record names the voice it becomes, even when it was cast for another.
+            record["voice_key"] = voice
             return {"wav": chosen["wav"], "transcript": chosen["transcript"], "pcm_sha256": chosen["pcm_sha256"], "record": record}
         if game is not None:
             return {"wav": self.out / "references" / f"{voice}.flac", "transcript": game["transcript"],
