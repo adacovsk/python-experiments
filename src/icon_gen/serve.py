@@ -1,7 +1,7 @@
 """Serve every icon set live on one page: `pixi run icons-gallery`, then open the URL.
 
 Abilities (grouped by type), conditions, buff/debuff effects, items and player / NPC /
-monster portraits, read fresh from disk
+monster / deity portraits, read fresh from disk
 on every poll, so icons appear as running builds finish them. Clicking an icon flags
 it for regeneration (POST /queue with its set); a build repaints flagged icons first
 and clears the flag. POST /review marks icons reviewed (the page hides them), and
@@ -50,10 +50,11 @@ SETS = (
     # Items group by kind: Weapon, Elixir, Scroll...
     ("items", "items", None),
     # Portraits group by ancestry (players), role (NPCs) or environment (monsters), the
-    # kind their records carry.
+    # kind their records carry; deities are one group.
     ("players", "players", None),
     ("npcs", "npcs", None),
     ("monsters", "monsters", None),
+    ("deities", "deities", None),
 )
 KINDS = {set_name: kind for set_name, kind, _ in SETS}
 # Review marks and concept files are read-modify-written; the server is threaded.
@@ -92,7 +93,7 @@ class Handler(SimpleHTTPRequestHandler):
     def all_entries(self) -> list[dict]:
         self.take_hand_edits()
         found = []
-        parts = {**portraits.concepts(), "monster": portraits.monster_concepts()}
+        parts = portraits.all_concepts()
         for section, (set_name, kind, heading) in enumerate(SETS):
             found += gallery.entries(OUTPUT / set_name / "icons" / str(default_size(kind)), OUTPUT, self.records[set_name],
                                      self.concepts(kind), set_name, section, heading, parts)
@@ -352,7 +353,7 @@ class Handler(SimpleHTTPRequestHandler):
             if (part, part_key) not in record.parts:
                 self.send_error(400, "not a part of this portrait")
                 return
-            path = portraits.MONSTER_CONCEPT_FILE if part == "monster" else portraits.CONCEPT_FILE
+            path = portraits.OWN_FILES.get(part, portraits.CONCEPT_FILE)
             users = [k for k, r in self.records[set_name].items() if (part, part_key) in r.parts]
         else:
             if part is not None or part_key != (record.picture or key):
@@ -371,7 +372,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 variety[int(part_key)] = text
             else:
-                lines = data if part in (None, "monster") else data.setdefault(part, {})
+                lines = data if part is None or part in portraits.OWN_FILES else data.setdefault(part, {})
                 if text:
                     lines[part_key] = text
                 else:
