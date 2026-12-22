@@ -41,6 +41,8 @@
   .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
   .candidate.chosen { border-color: var(--ok); }
   .preview { display: grid; gap: 2px; }
+  .overrides { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; max-width: 320px; }
+  .meta.used { color: var(--ok); }
   .empty { color: var(--muted); padding: 24px 0; }
 .recorder { flex-basis: 100%; }
 .more { display:block; margin:16px auto; }
@@ -182,6 +184,26 @@ function previewBlock(v, c) {
   return block;
 }
 
+// A candidate can stand in for the same ancestry and sex in other roles: ticking a role
+// makes every line of that voice clone from this candidate in place of its own choice.
+function overrideBlock(v, c) {
+  const peers = state.voices.filter(p => p.ancestry === v.ancestry && p.sex === v.sex && p.voice !== v.voice)
+    .sort((a, b) => a.profile.localeCompare(b.profile));
+  if (!peers.length) return null;
+  const boxes = peers.map(p => {
+    const mine = p.override && p.override.voice === v.voice && p.override.n === c.n;
+    const other = p.override && !mine ? ` (uses ${p.override.voice.split(".")[0]} #${p.override.n})` : "";
+    const box = el("input", {type: "checkbox", checked: !!mine});
+    box.onchange = () => {
+      if (box.checked && (p.in_game || p.chosen != null) &&
+          !confirm(`${p.voice} has its own voice. Using this one instead re-records all its lines.`)) { box.checked = false; return; }
+      post("/override", {voice: v.voice, n: c.n, target: p.voice, on: box.checked});
+    };
+    return el("label", {className: "meta"}, box, ` ${p.profile}${other}`);
+  });
+  return el("div", {className: "overrides"}, el("div", {className: "meta", textContent: "Also use for:"}), ...boxes);
+}
+
 function castingCard(v) {
   const description = el("textarea", {rows: 2, value: v.description});
   const candidates = v.candidates.map(c => el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
@@ -192,6 +214,8 @@ function castingCard(v) {
            el("div", {className: "meta", textContent: "As cast, in its own language:"}),
            el("audio", {controls: true, preload: "none", src: c.url}))]
       : [el("audio", {controls: true, preload: "none", src: c.url})]),
+    c.overrides.length ? el("div", {className: "meta used", textContent: `Used by ${c.overrides.map(t => t.split(".")[0]).join(", ")}`}) : null,
+    overrideBlock(v, c),
     // A choice can be undone: until one is chosen again, no lines are cloned from this voice.
     c.n === v.chosen ? el("div", {className: "actions"}, el("span", {className: "meta", textContent: "chosen"}),
                           el("button", {textContent: "Undo choice", onclick: () => post("/choose", {voice: v.voice, n: 0})}))
@@ -206,7 +230,9 @@ function castingCard(v) {
   const flag = v.flag ? el("span", {className: `state ${v.flag}`, textContent: v.flag}) : null;
   return el("div", {className: "card casting"},
     el("div", {}, el("strong", {textContent: v.voice}),
-       el("div", {className: "meta", textContent: `${v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"} · ${v.candidates.length} candidate(s), newest last`}),
+       el("div", {className: "meta", textContent: `${v.override ? "overridden" : v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"} · ${v.candidates.length} candidate(s), newest last`}),
+       // An overridden voice says so first: its own candidates and choice are not used.
+       v.override ? el("div", {className: "warn", textContent: `Overridden: uses ${v.override.voice} #${v.override.n} in place of its own`}) : null,
        v.refusal ? el("div", {className: "warn", textContent: `Refused: ${v.refusal}`}) : null),
     flag || el("span"),
     el("div", {className: "actions"}, description,

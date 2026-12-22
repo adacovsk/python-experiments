@@ -13,7 +13,8 @@ With `--auto` it also casts every voice and records the lines of chosen voices, 
   POST /queue      flag a line for a new take (or un-flag it)
   POST /cast       ask for more candidate voices, or cancel one still waiting (`cancel`)
   POST /choose     approve a candidate as the voice every line is cloned from, or undo that (`n` 0)
-  POST /discard    delete a candidate that is not the chosen one
+  POST /override   use a candidate for another voice in place of that voice's own (`on`), or stop
+  POST /discard    delete a candidate that is not the chosen one, nor used by another voice
   POST /review     approve (or un-approve) takes; only approved takes are exported
   POST /direction  set a line's acting direction, optionally flagging a new take
   POST /casting    rewrite a voice's casting description
@@ -119,6 +120,7 @@ class Handler(SimpleHTTPRequestHandler):
         name = Queue.preview(voice, c["n"])
         return {
             "n": c["n"], "url": self.url(c["wav"], c["mtime"]), "transcript": c["transcript"],
+            "overrides": self.store.overridden_by(voice, c["n"]),
             "preview": {"url": self.url(preview["wav"], preview["mtime"]), "text": preview["text"],
                         "direction": preview["direction"], "cut_off": preview.get("finish_reason") == TRUNCATED}
             if preview else None,
@@ -139,6 +141,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "cast": reference is not None,
                 "in_game": plan.voices[voice].get("reference") is not None,
                 "chosen": chosen.get(voice),
+                "override": {"voice": o["source"], "n": o["n"]} if (o := self.store.override(voice)) else None,
                 "flag": self.store.queue.state(Queue.cast(voice)),
                 "refusal": self.store.queue.refusal(Queue.cast(voice)),
                 "previewed": bool(parts.get("casting_transcript") and parts.get("accent_direction")),
@@ -189,7 +192,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = {"/queue": self.post_queue, "/cast": self.post_cast, "/choose": self.post_choose,
-                 "/review": self.post_review, "/discard": self.post_discard, "/direction": self.post_direction, "/casting": self.post_casting}
+                 "/review": self.post_review, "/discard": self.post_discard, "/override": self.post_override, "/direction": self.post_direction, "/casting": self.post_casting}
         handler = route.get(self.path.split("?", 1)[0])
         if handler is None:
             self.send_error(404)
@@ -239,6 +242,25 @@ class Handler(SimpleHTTPRequestHandler):
         write_json(self.store.out / "chosen.json", chosen)
         self.send_json({})
 
+    def post_override(self, body: dict, voice: str, _key: str) -> None:
+        """`voice`'s candidate `n` used for `target` in place of `target`'s own (`on`), or not.
+        Every line of `target` is then cloned from it, so its takes from before go stale."""
+        plan = self.store.plan()
+        target, n = str(body.get("target", "")), int(body.get("n", 0))
+        if target not in plan.voices or target == voice:
+            self.send_error(400, "unknown voice to override")
+            return
+        if not any(c["n"] == n for c in self.store.candidates(voice)):
+            self.send_error(400, "no such candidate")
+            return
+        overrides = read_json(self.store.out / "overrides.json")
+        if body.get("on"):
+            overrides[target] = {"voice": voice, "n": n}
+        elif overrides.get(target) == {"voice": voice, "n": n}:
+            overrides.pop(target)
+        write_json(self.store.out / "overrides.json", overrides)
+        self.send_json({})
+
     def post_discard(self, body: dict, voice: str, _key: str) -> None:
         n = int(body.get("n", 0))
         if (self.store.out / "cast" / voice / "discarded" / f"{n}.wav").exists():
@@ -250,6 +272,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if read_json(self.store.out / "chosen.json").get(voice) == n:
             self.send_error(400, "that candidate is the chosen voice; choose another first")
+            return
+        if used := self.store.overridden_by(voice, n):
+            self.send_error(400, f"that candidate is used by {', '.join(used)}; untick those first")
             return
         self.store.discard_candidate(voice, n)
         self.send_json({})
