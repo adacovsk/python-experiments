@@ -1,4 +1,4 @@
-"""Player, NPC and monster portrait records from a bevy-rpg checkout, as records the
+"""Player, NPC, monster and deity portrait records from a bevy-rpg checkout, as records the
 icon pipeline renders.
 
 - **players** — every ancestry × class × sex, keyed `<ancestry>_<class>_<sex>`
@@ -13,8 +13,9 @@ icon pipeline renders.
   so this is every NPC it can produce.
 - **monsters** — every monster record, keyed by its own key, the file its `portrait`
   field names.
+- **deities** — every deity in `deities.json`, keyed by its own key.
 
-A portrait's subject is assembled from per-part concepts in concepts_portraits.json
+A player's or NPC's subject is assembled from per-part concepts in concepts_portraits.json
 (`ancestry`, `class`, `role`) rather than written per record: 952 records come from 66
 lines, and a new ancestry needs one line, not 60. A part with no concept falls back to
 its record's own name. `ancestry_sex` (`dwarf_female`) adds a clause for one sex where
@@ -36,9 +37,12 @@ goggles and only the face changed.
 
 Players and NPCs also take one age, head angle and light from the `variety` lists,
 picked per key: with one fixed framing every bust came out the same frontal,
-evenly-lit face, and the ancestry was the only thing left to tell them apart. Monsters share no parts, so each has its own line in
-concepts_monsters.json; their records carry no description, so one without a concept
-falls back to its name, size and traits.
+evenly-lit face, and the ancestry was the only thing left to tell them apart.
+
+Monsters and deities share no parts, so each has its own line, in concepts_monsters.json
+and concepts_deities.json. A monster's record carries no description, so one without a
+concept falls back to its name, size and traits; a deity's does, and it is the game's own
+text and mostly imagery, so a deity without a concept falls back to its name and that.
 
 A player's or NPC's description, what the gallery shows beside its picture, leads with
 what this one portrait drew from the lists (age, body, angle, light), which its name
@@ -59,13 +63,17 @@ import re
 import zlib
 from pathlib import Path
 
-from abilities import Ability
+from abilities import Ability, drawable
 from paths import REFERENCE, data_dirs, data_file
 from reference import plain
 
 HERE = Path(__file__).resolve().parent
 CONCEPT_FILE = HERE / "concepts_portraits.json"
 MONSTER_CONCEPT_FILE = HERE / "concepts_monsters.json"
+DEITY_CONCEPT_FILE = HERE / "concepts_deities.json"
+# Parts that are a whole subject, one line per record in a flat file of their own,
+# rather than a table of concepts_portraits.json that several records draw on.
+OWN_FILES = {"monster": MONSTER_CONCEPT_FILE, "deity": DEITY_CONCEPT_FILE}
 SEXES = ("male", "female")
 
 
@@ -305,8 +313,15 @@ def _monsters(repo: Path) -> dict[str, tuple[str, dict]]:
     return found
 
 
-def monster_concepts() -> dict[str, str]:
-    return json.loads(MONSTER_CONCEPT_FILE.read_text()) if MONSTER_CONCEPT_FILE.exists() else {}
+def own_concepts(part: str) -> dict[str, str]:
+    """The lines of a part that has a file of its own (`OWN_FILES`): record key -> line."""
+    path = OWN_FILES[part]
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def all_concepts() -> dict[str, dict[str, str]]:
+    """Every portrait set's lines by part, whichever file they live in."""
+    return {**concepts(), **{part: own_concepts(part) for part in OWN_FILES}}
 
 
 def _lore(repo: Path) -> dict[str, str]:
@@ -343,7 +358,7 @@ def _facts(record: dict) -> str:
 
 
 def load_monsters(repo: Path) -> dict[str, Ability]:
-    written = monster_concepts()
+    written = own_concepts("monster")
     lore = _lore(repo)
     records = {}
     for key, (environment, record) in _monsters(repo).items():
@@ -359,16 +374,50 @@ def load_monsters(repo: Path) -> dict[str, Ability]:
     return records
 
 
+def _deities(repo: Path) -> dict[str, dict]:
+    return json.loads(data_file(repo, "deities.json").read_text())["deities"]
+
+
+def _creed(record: dict) -> str:
+    """One line of what a deity's record says beyond its description: what a picture of
+    it may carry or allude to."""
+    weapon = record.get("favoured_weapon")
+    weapon = weapon.get("weapon") if isinstance(weapon, dict) else weapon
+    lists = (("domains", record.get("domains", [])), ("edicts", record.get("edicts", [])),
+             ("anathema", [entry["tag"] for entry in record.get("anathema", [])]))
+    return " · ".join(x for x in (
+        f"favoured weapon: {weapon}" if weapon else "",
+        *(f"{name}: {', '.join(values)}" for name, values in lists if values),
+        (record.get("sanctification") or {}).get("kind", "")) if x).replace("_", " ")
+
+
+def load_deities(repo: Path) -> dict[str, Ability]:
+    written = own_concepts("deity")
+    records = {}
+    for key, record in _deities(repo).items():
+        description = record.get("description", "")
+        records[key] = Ability(
+            key=key, name=record["name"], kind="Deities",
+            description="\n\n".join(x for x in (description, _creed(record)) if x),
+            traits=(), mechanics=(), damage_type=None, actions="passive", area=None,
+            subject=written.get(key) or ": ".join(x for x in (record["name"], drawable(description)) if x),
+            parts=(("deity", key),),
+        )
+    return records
+
+
 # The concept parts each portrait set is assembled from.
-PARTS = {"players": ("ancestry", "heritage", "class"), "npcs": ("ancestry", "role"), "monsters": ("monster",)}
+PARTS = {"players": ("ancestry", "heritage", "class"), "npcs": ("ancestry", "role"), "monsters": ("monster",),
+         "deities": ("deity",)}
 
 
 def missing_parts(repo: Path, records: str) -> list[str]:
     """`part/key` for every part of this set with no concept yet, and stale ones."""
-    parts = {**concepts(), "monster": monster_concepts()}
+    parts = all_concepts()
     sources = {"ancestry": lambda: _merged(repo, "ancestries"), "heritage": lambda: _versatile(repo),
                "class": lambda: _merged(repo, "classes"),
-               "role": lambda: _roles(repo), "monster": lambda: _monsters(repo)}
+               "role": lambda: _roles(repo), "monster": lambda: _monsters(repo),
+               "deity": lambda: _deities(repo)}
     wanted = {part: set(sources[part]()) for part in PARTS[records]}
     missing = [f"{part}/{key}" for part, keys in wanted.items() for key in sorted(keys - parts[part].keys())]
     stale = [f"{part}/{key} (no longer in the data)" for part, keys in wanted.items()

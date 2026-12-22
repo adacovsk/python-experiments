@@ -7,9 +7,11 @@ cd "$(dirname "$0")/../.."
 source "$HOME/.profile"  # CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN
 while true; do
     # Portraits first: the local worker paints only abilities, so the allowance is the
-    # portraits' one source. Then the small icon sets, then abilities, last because
+    # portraits' one source; deities lead, a few dozen that would otherwise wait behind
+    # hundreds of players. Then the small icon sets, then abilities, last because
     # --watch keeps it running. Anything already rendered is cached, so later passes
     # skip straight past it.
+    python src/icon_gen/build.py --backend cloudflare --records deities --all
     python src/icon_gen/build.py --backend cloudflare --records players --all
     python src/icon_gen/build.py --backend cloudflare --records npcs --all
     python src/icon_gen/build.py --backend cloudflare --records monsters --all

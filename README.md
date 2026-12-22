@@ -30,7 +30,7 @@ AI-powered video and image enhancement toolkit with flexible pipeline support:
 Icons and portraits for a [bevy-rpg](https://github.com/adacovsk/bevy-rpg) checkout, painted by FLUX.2 [klein] 4B, locally on the CPU with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) or on Cloudflare Workers AI's free daily allowance, in an antique-engraving style, from written concepts:
 - **Icons** — abilities (`concepts.json`), conditions, buff/debuff effects and items: the picture is gradient-mapped onto a palette (`palette.toml`: damage type, harm/heal/help, tradition, type) and framed by type with action-cost and area badges, at 128px
 - **Items** — weapons, armor, consumables, worn items, gear, scrolls and wands. Every grade of an item (lesser, greater...) is one picture painted from the family's own description, with its rung on the one grade ladder (minor → lesser → moderate → greater → major → true/supreme) drawn as that many stars, with its action cost in diamonds, on a transparent background. Every scroll shares one picture and every wand one per tradition, each recoloured by the spell it carries
-- **Portraits** — players (ancestry × class × sex) and NPCs (role × ancestry), subjects assembled from per-part concepts (`concepts_portraits.json`), and monsters (`concepts_monsters.json`), in their own colours, at 256px
+- **Portraits** — players (ancestry × class × sex) and NPCs (role × ancestry), subjects assembled from per-part concepts (`concepts_portraits.json`), and monsters (`concepts_monsters.json`) and deities (`concepts_deities.json`), one line each, in their own colours, at 256px
 - **Series** — icons that are steps of one image (observed → hidden → undetected) are listed together in `concepts_series.json` and painted from one seed, so they come out as the same composition; re-rolling one re-rolls them all
 - **Uniqueness** — look-alike icons are listed (and optionally re-rolled)
 - **Coverage** — records without an image or a concept, and images whose key no longer exists
@@ -41,7 +41,7 @@ pixi run icons --sample 20               # a spread across ability types, for re
 pixi run icons --only fireball,heal      # specific keys
 pixi run icons --all                     # everything; resumable, pictures are cached
 pixi run icons --report                  # coverage and collisions only
-pixi run icons --records players --all   # conditions | effects | items | players | npcs | monsters
+pixi run icons --records players --all   # conditions | effects | items | players | npcs | monsters | deities
 pixi run icons-gallery                   # live review page: click to regenerate, ✓ to approve, ✎ to edit the prompt, 🖌 to edit the picture by hand
 pixi run icons-cloud                     # Cloudflare worker that rides the daily allowance
 pixi run icons-sync push                 # back up the working set to Google Drive (pull restores it)
