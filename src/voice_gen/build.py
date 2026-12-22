@@ -127,10 +127,19 @@ class Build:
         return bool(parts.get("casting_transcript") and parts.get("accent_direction"))
 
     def cast(self, voice: str) -> None:
-        """One more candidate voice for `voice`. It speaks the plan's casting line, which is in the
-        accent's own language when the game gives one, else the voice's longest line, generic if any.
-        A candidate cast in another language is then previewed: an English line cloned from it with
-        the accent direction, as every take in that voice will be."""
+        """One more candidate voice for `voice`, then its English. Every candidate still
+        waiting on its English gets it first, so none is cast while another is unheard."""
+        self.finish_previews()
+        n = self.candidate(voice)
+        if self.previewed(voice):
+            self.try_preview(voice, n)
+
+    def candidate(self, voice: str) -> int:
+        """Cast one candidate voice for `voice` and return its number. It speaks the plan's
+        casting line, which is in the accent's own language when the game gives one, else the
+        voice's longest line, generic if any. A candidate cast in another language is judged by
+        its preview: an English line cloned from it with the accent direction, as every take in
+        that voice will be."""
         current = self.store.plan()
         transcript = current.voices[voice].get("casting_transcript", "") or self.english_line(voice)
         description = self.store.description(voice)
@@ -145,14 +154,16 @@ class Build:
             "generated_at": now(), "pcm_sha256": pcm_sha256(audio),
         })
         write_atomically(base.with_suffix(".wav"), audio)
-        if self.previewed(voice):
-            # One try: a failure is recorded on the candidate, shown in the gallery and not
-            # tried again. The candidate is kept either way. An allowance that runs out here
-            # is no try: the Space made nothing, so the preview is made once it resets.
-            try:
-                self.preview(voice, n)
-            except TakeFailed as failure:
-                self.store.queue.mark_refused(Queue.preview(voice, n), str(failure))
+        return n
+
+    def try_preview(self, voice: str, n: int) -> None:
+        """Candidate `n`'s preview, given one try: a failure is recorded on the candidate, shown
+        in the gallery and not tried again. An allowance that runs out, or a Space that does not
+        answer, is no try: nothing was made, so it raises and the preview is made next time."""
+        try:
+            self.preview(voice, n)
+        except TakeFailed as failure:
+            self.store.queue.mark_refused(Queue.preview(voice, n), str(failure))
 
     def preview(self, voice: str, n: int) -> bool:
         """The accent preview of candidate `n`: the casting line in English, cloned from the
@@ -202,14 +213,13 @@ class Build:
                     if self.store.preview(voice, c["n"]) is None and flags.get(Queue.preview(voice, c["n"])) != "refused":
                         yield voice, c["n"]
 
-    def finish_previews(self) -> None:
-        """Make every missing accent preview, before any new candidate."""
-        for voice, n in list(self.missing_previews()):
-            try:
-                self.preview(voice, n)
-                print(f"preview {voice}: candidate {n}", flush=True)
-            except TakeFailed as failure:
-                self.store.queue.mark_refused(Queue.preview(voice, n), str(failure))
+    def finish_previews(self) -> int:
+        """Make every missing accent preview, before any new candidate. Returns how many were tried."""
+        missing = list(self.missing_previews())
+        for voice, n in missing:
+            self.try_preview(voice, n)
+            print(f"preview {voice}: candidate {n}", flush=True)
+        return len(missing)
 
     def auto_step(self) -> bool:
         """One step of voicing everything unattended, or False when nothing is left.
@@ -254,8 +264,9 @@ class Build:
         return False
 
     def drain(self) -> int:
-        """Make everything flagged in the gallery. Returns how many flags were handled."""
-        handled = 0
+        """Make everything flagged in the gallery, after any English a candidate is still
+        waiting on. Returns how many flags and previews were handled."""
+        handled = self.finish_previews()
         current = self.store.plan()
         for name in self.store.queue.flagged():
             claim = self.store.queue.claim(name)
@@ -265,15 +276,27 @@ class Build:
             kind, _, rest = name.partition("~")
             try:
                 if kind == "cast" and rest in current.voices:
-                    for _ in range(int(request.get("count", 1))):
-                        self.cast(rest)
+                    # Counted down as each candidate lands, so a flag put back when the
+                    # allowance runs out (or the Space stops answering) before that
+                    # candidate's English asks only for the candidates not yet cast.
+                    remaining = int(request.get("count", 1))
+                    while remaining:
+                        self.finish_previews()
+                        n = self.candidate(rest)
+                        remaining -= 1
+                        claimed.write_text(json.dumps({**request, "count": remaining}))
+                        if self.previewed(rest):
+                            self.try_preview(rest, n)
                 elif kind == "take" and (clip := current.clips.get(rest.replace("~", "/", 1))):
                     if not self.record(clip):
                         self.store.queue.refuse(claimed, name, f"cast {clip.voice} first")
                         continue
                 self.store.queue.done(claimed)
             except (QuotaExhausted, SpaceUnavailable):
-                self.store.queue.release(claimed, name)
+                if kind == "cast" and json.loads(claimed.read_text() or "{}").get("count", 1) < 1:
+                    self.store.queue.done(claimed)  # every candidate asked for is cast; its English comes first next time
+                else:
+                    self.store.queue.release(claimed, name)
                 raise
             except TakeFailed as failure:
                 self.store.queue.refuse(claimed, name, str(failure))
