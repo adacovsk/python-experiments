@@ -223,9 +223,19 @@ function render() {
   const blocks = [];
   let total = 0, rendered = 0;
   if (tab === "casting") {
-    total = voices.length;
-    blocks.push(...voices.slice(0, limit).map(castingCard));
-    rendered = Math.min(limit, total);
+    // Grouped by ancestry, so one accent's voices are heard side by side; within it by
+    // role, then sex. The ancestry heading counts every voice of it, shown or not.
+    const byAncestry = {};
+    for (const v of voices) (byAncestry[v.ancestry] ||= []).push(v);
+    for (const ancestry of Object.keys(byAncestry).sort()) {
+      const group = byAncestry[ancestry].sort((a, b) => a.profile.localeCompare(b.profile) || a.sex.localeCompare(b.sex));
+      total += group.length;
+      if (rendered >= limit) continue;
+      const page = group.slice(0, limit - rendered);
+      rendered += page.length;
+      blocks.push(el("h2", {}, ancestry, el("small", {textContent: `${group.length} voice(s)`})));
+      blocks.push(...page.map(castingCard));
+    }
   } else {
     const test = TABS.find(t => t[0] === tab)[2];
     const byVoice = {};
