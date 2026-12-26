@@ -31,6 +31,7 @@
   .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; grid-column: 1 / -1; }
   .actions button { font: inherit; font-size: 13px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--line);
                     background: transparent; color: var(--ink); cursor: pointer; }
+  .speed { display: inline-flex; gap: 2px; }
   .actions button.primary { border-color: var(--accent); color: var(--accent); }
   audio { height: 32px; max-width: 100%; }
   .warn { color: var(--warn); font-size: 13px; }
@@ -91,10 +92,33 @@ function el(tag, props = {}, ...children) {
 // A redraw keeps the players already on the page, so a paused clip keeps its place.
 // Each is handed out once: two cards may play the same file.
 let players = new Map();
-function player(src, title = "") {
-  const kept = players.get(src);
+function player(src, tempo, title = "") {
+  const audio = players.get(src) || el("audio", {controls: true, preload: "none", src, title});
   players.delete(src);
-  return kept || el("audio", {controls: true, preload: "none", src, title});
+  // Set on a kept player too, whose tempo changes when its preview arrives. The
+  // default as well: loading the clip resets the rate to it.
+  return Object.assign(audio, {defaultPlaybackRate: tempo, playbackRate: tempo});
+}
+// The speed of what is played in `holder()`: heard at once, even mid-clip, and saved
+// without waiting for a redraw. Clicking the number goes back to the clip's own speed.
+function speedControl(item, body, holder) {
+  const label = el("button", {title: "How fast this is played, here and in the game. Click to go back to its own speed.",
+                              onclick: () => save(null)});
+  const show = () => { label.textContent = `${item.tempo.toFixed(2)}×`; };
+  const save = async tempo => {
+    if (tempo !== null) {
+      item.tempo = Math.round(Math.min(2, Math.max(0.8, tempo)) * 100) / 100;
+      show();
+      for (const audio of holder().querySelectorAll("audio")) audio.defaultPlaybackRate = audio.playbackRate = item.tempo;
+    }
+    const response = await fetch("/tempo", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({...body, tempo})});
+    if (!response.ok) alert(`/tempo: ${response.status} ${await response.text()}`);
+    if (tempo === null || !response.ok) await refresh(true);
+  };
+  show();
+  return el("span", {className: "speed"},
+    el("button", {textContent: "−", ariaLabel: "Slower", onclick: () => save(item.tempo - 0.1)}), label,
+    el("button", {textContent: "+", ariaLabel: "Faster", onclick: () => save(item.tempo + 0.1)}));
 }
 async function post(path, body) {
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
@@ -130,7 +154,7 @@ function stateLabel(c) {
 
 function clipCard(c) {
   const actions = el("div", {className: "actions"});
-  if (c.url) actions.append(player(c.url));
+  if (c.url) actions.append(player(c.url, c.tempo), speedControl(c, {key: c.key}, () => actions));
   if (c.state === "review") actions.append(el("button", {className: "primary", textContent: "✓ Approve", onclick: () => post("/review", {keys: [c.key], approved: true})}));
   if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
   // Only a line with a take (or a failed one) gets a button: the first take of every
@@ -182,7 +206,7 @@ function previewBlock(v, c) {
   const block = el("div", {className: "preview"},
     el("div", {className: "meta", textContent: "In English, with the accent:"}));
   if (c.preview) {
-    block.append(player(c.preview.url, c.preview.text));
+    block.append(player(c.preview.url, c.tempo, c.preview.text));
     if (c.preview.cut_off) block.append(el("div", {className: "warn", textContent: "Cut off at the frame budget."}));
   } else if (c.preview_error) {
     block.append(el("div", {className: "warn", textContent: `Failed: ${c.preview_error}`}));
@@ -214,14 +238,14 @@ function overrideBlock(v, c) {
 
 function castingCard(v) {
   const description = el("textarea", {rows: 2, value: v.description});
-  const candidates = v.candidates.map(c => el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
-    el("strong", {textContent: `#${c.n}`}),
+  const candidates = v.candidates.map(c => { const card = el("div", {className: `candidate${c.n === v.chosen ? " chosen" : ""}`},
+    el("strong", {textContent: `#${c.n}`}), el("div", {className: "actions"}, speedControl(c, {voice: v.voice, n: c.n}, () => card)),
     ...(v.previewed
       ? [previewBlock(v, c),
          el("div", {className: "preview"},
            el("div", {className: "meta", textContent: "As cast, in its own language:"}),
-           player(c.url))]
-      : [player(c.url)]),
+           player(c.url, c.tempo))]
+      : [player(c.url, c.tempo)]),
     c.overrides.length ? el("div", {className: "meta used", textContent: `Used by ${c.overrides.map(t => t.split(".")[0]).join(", ")}`}) : null,
     overrideBlock(v, c),
     // A choice can be undone: until one is chosen again, no lines are cloned from this voice.
@@ -234,7 +258,7 @@ function castingCard(v) {
           el("button", {textContent: "✕ Delete", onclick: e => {
             // Gone at once: the page does not redraw while audio plays.
             e.target.closest(".candidate").remove();
-            post("/discard", {voice: v.voice, n: c.n}); }}))));
+            post("/discard", {voice: v.voice, n: c.n}); }}))); return card; });
   const flag = v.flag ? el("span", {className: `state ${v.flag}`, textContent: v.flag}) : null;
   return el("div", {className: "card casting"},
     el("div", {}, el("strong", {textContent: v.voice}),
