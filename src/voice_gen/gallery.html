@@ -88,10 +88,18 @@ function el(tag, props = {}, ...children) {
   for (const child of children) if (child != null) node.append(child);
   return node;
 }
+// A redraw keeps the players already on the page, so a paused clip keeps its place.
+// Each is handed out once: two cards may play the same file.
+let players = new Map();
+function player(src, title = "") {
+  const kept = players.get(src);
+  players.delete(src);
+  return kept || el("audio", {controls: true, preload: "none", src, title});
+}
 async function post(path, body) {
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   if (!response.ok) alert(`${path}: ${response.status} ${await response.text()}`);
-  await refresh();
+  await refresh(true);
 }
 
 function renderTabs() {
@@ -122,7 +130,7 @@ function stateLabel(c) {
 
 function clipCard(c) {
   const actions = el("div", {className: "actions"});
-  if (c.url) actions.append(el("audio", {controls: true, preload: "none", src: c.url}));
+  if (c.url) actions.append(player(c.url));
   if (c.state === "review") actions.append(el("button", {className: "primary", textContent: "✓ Approve", onclick: () => post("/review", {keys: [c.key], approved: true})}));
   if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
   // Only a line with a take (or a failed one) gets a button: the first take of every
@@ -174,7 +182,7 @@ function previewBlock(v, c) {
   const block = el("div", {className: "preview"},
     el("div", {className: "meta", textContent: "In English, with the accent:"}));
   if (c.preview) {
-    block.append(el("audio", {controls: true, preload: "none", src: c.preview.url, title: c.preview.text}));
+    block.append(player(c.preview.url, c.preview.text));
     if (c.preview.cut_off) block.append(el("div", {className: "warn", textContent: "Cut off at the frame budget."}));
   } else if (c.preview_error) {
     block.append(el("div", {className: "warn", textContent: `Failed: ${c.preview_error}`}));
@@ -212,8 +220,8 @@ function castingCard(v) {
       ? [previewBlock(v, c),
          el("div", {className: "preview"},
            el("div", {className: "meta", textContent: "As cast, in its own language:"}),
-           el("audio", {controls: true, preload: "none", src: c.url}))]
-      : [el("audio", {controls: true, preload: "none", src: c.url})]),
+           player(c.url))]
+      : [player(c.url)]),
     c.overrides.length ? el("div", {className: "meta used", textContent: `Used by ${c.overrides.map(t => t.split(".")[0]).join(", ")}`}) : null,
     overrideBlock(v, c),
     // A choice can be undone: until one is chosen again, no lines are cloned from this voice.
@@ -243,6 +251,8 @@ function castingCard(v) {
 
 function render() {
   if (!state) return;
+  drawn = received;
+  players = new Map([...document.querySelectorAll("audio")].map(a => [a.getAttribute("src"), a]));
   renderTabs();
   const main = document.getElementById("main");
   const voices = state.voices.filter(voiceShown);
@@ -284,20 +294,31 @@ function render() {
   main.replaceChildren(...(blocks.length ? blocks : [el("p", {className: "empty", textContent: "Nothing here."})]));
 }
 
-async function refresh() {
-  // Leave the page alone while something is playing or being typed.
+// The state as last received and as last drawn, and the order it was asked for in.
+let received = "", drawn = null, asked = 0, answered = 0;
+// `force` redraws an unchanged state too, to reset a button whose request failed.
+async function refresh(force = false) {
+  const turn = ++asked;
+  const response = await fetch("/state.json");
+  const text = await response.text();
+  if (!response.ok || turn < answered) return;  // a slow poll must not undo a newer answer
+  answered = turn;
+  received = text;
+  state = JSON.parse(text);
+  voiceByKey = Object.fromEntries(state.voices.map(v => [v.voice, v]));
+  if (force) drawn = null;
+  if (received === drawn) return;
+  // Leave the page alone while something is playing or being typed. Asked only here:
+  // the fetch takes seconds, and a clip may have been started during it.
   const busy = [...document.querySelectorAll("audio")].some(a => !a.paused)
     || ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
-  const response = await fetch("/state.json");
-  state = await response.json();
-  voiceByKey = Object.fromEntries(state.voices.map(v => [v.voice, v]));
   if (!busy) render();
 }
 for (const f of FACETS)
   document.getElementById(f).onchange = e => { facet[f] = e.target.value; limit = PAGE; localStorageSet(f, facet[f]); render(); };
 document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; limit = PAGE; localStorageSet("scope", scopeFilter); render(); };
 refresh();
-setInterval(refresh, 5000);
+setInterval(() => refresh(), 5000);
 </script>
 </body>
 </html>
