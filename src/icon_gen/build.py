@@ -60,10 +60,10 @@ PALETTE_SIDES: dict[str, list[str]] = PALETTE.get("condition_side", {})
 CONCEPT_FILES = {"abilities": "concepts.json", "conditions": "concepts_conditions.json", "effects": "concepts_effects.json",
                  "items": "concepts_items.json",
                  "players": portraits.CONCEPT_FILE.name, "npcs": portraits.CONCEPT_FILE.name,
-                 "monsters": portraits.MONSTER_CONCEPT_FILE.name}
+                 "monsters": portraits.MONSTER_CONCEPT_FILE.name, "deities": portraits.DEITY_CONCEPT_FILE.name}
 # Record sets that are portraits rather than icons: assembled subjects, their own style,
 # composed without palette or badges, at a larger size.
-PORTRAITS = ("players", "npcs", "monsters")
+PORTRAITS = ("players", "npcs", "monsters", "deities")
 
 
 def default_size(records: str) -> int:
@@ -105,6 +105,8 @@ def load_records(kind: str, repo: Path) -> dict[str, ability_data.Ability]:
         return portraits.load_npcs(repo)
     if kind == "monsters":
         return portraits.load_monsters(repo)
+    if kind == "deities":
+        return portraits.load_deities(repo)
     conditions = ability_data.load_conditions(repo, PALETTE_SIDES)
     if kind == "conditions":
         return conditions
@@ -536,7 +538,7 @@ def main() -> None:
     parser.add_argument("--model", choices=tuple(MODELS), default="klein", help="local backend's model")
     parser.add_argument("--records", choices=tuple(CONCEPT_FILES), default="abilities",
                         help="what to make icons for: abilities, conditions, buff/debuff effects, items, "
-                             "or player / NPC / monster portraits")
+                             "or player / NPC / monster / deity portraits")
     parser.add_argument("--set", help="output set (default: main for abilities, else the records name)")
     parser.add_argument("--reverse", action="store_true",
                         help="work from the end of the list, so a second build can fill the set from the other side")

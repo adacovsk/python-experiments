@@ -41,6 +41,8 @@
   .candidate { border: 1px solid var(--line); border-radius: 6px; padding: 6px; display: grid; gap: 4px; }
   .candidate.chosen { border-color: var(--ok); }
   .preview { display: grid; gap: 2px; }
+  .overrides { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; max-width: 320px; }
+  .meta.used { color: var(--ok); }
   .empty { color: var(--muted); padding: 24px 0; }
 .recorder { flex-basis: 100%; }
 .more { display:block; margin:16px auto; }
@@ -86,10 +88,18 @@ function el(tag, props = {}, ...children) {
   for (const child of children) if (child != null) node.append(child);
   return node;
 }
+// A redraw keeps the players already on the page, so a paused clip keeps its place.
+// Each is handed out once: two cards may play the same file.
+let players = new Map();
+function player(src, title = "") {
+  const kept = players.get(src);
+  players.delete(src);
+  return kept || el("audio", {controls: true, preload: "none", src, title});
+}
 async function post(path, body) {
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   if (!response.ok) alert(`${path}: ${response.status} ${await response.text()}`);
-  await refresh();
+  await refresh(true);
 }
 
 function renderTabs() {
@@ -120,7 +130,7 @@ function stateLabel(c) {
 
 function clipCard(c) {
   const actions = el("div", {className: "actions"});
-  if (c.url) actions.append(el("audio", {controls: true, preload: "none", src: c.url}));
+  if (c.url) actions.append(player(c.url));
   if (c.state === "review") actions.append(el("button", {className: "primary", textContent: "✓ Approve", onclick: () => post("/review", {keys: [c.key], approved: true})}));
   if (c.state === "approved") actions.append(el("button", {textContent: "Unapprove", onclick: () => post("/review", {keys: [c.key], approved: false})}));
   // Only a line with a take (or a failed one) gets a button: the first take of every
@@ -172,7 +182,7 @@ function previewBlock(v, c) {
   const block = el("div", {className: "preview"},
     el("div", {className: "meta", textContent: "In English, with the accent:"}));
   if (c.preview) {
-    block.append(el("audio", {controls: true, preload: "none", src: c.preview.url, title: c.preview.text}));
+    block.append(player(c.preview.url, c.preview.text));
     if (c.preview.cut_off) block.append(el("div", {className: "warn", textContent: "Cut off at the frame budget."}));
   } else if (c.preview_error) {
     block.append(el("div", {className: "warn", textContent: `Failed: ${c.preview_error}`}));
@@ -180,6 +190,26 @@ function previewBlock(v, c) {
     block.append(el("div", {className: "meta", textContent: "not made yet"}));
   }
   return block;
+}
+
+// A candidate can stand in for the same ancestry and sex in other roles: ticking a role
+// makes every line of that voice clone from this candidate in place of its own choice.
+function overrideBlock(v, c) {
+  const peers = state.voices.filter(p => p.ancestry === v.ancestry && p.sex === v.sex && p.voice !== v.voice)
+    .sort((a, b) => a.profile.localeCompare(b.profile));
+  if (!peers.length) return null;
+  const boxes = peers.map(p => {
+    const mine = p.override && p.override.voice === v.voice && p.override.n === c.n;
+    const other = p.override && !mine ? ` (uses ${p.override.voice.split(".")[0]} #${p.override.n})` : "";
+    const box = el("input", {type: "checkbox", checked: !!mine});
+    box.onchange = () => {
+      if (box.checked && (p.in_game || p.chosen != null) &&
+          !confirm(`${p.voice} has its own voice. Using this one instead re-records all its lines.`)) { box.checked = false; return; }
+      post("/override", {voice: v.voice, n: c.n, target: p.voice, on: box.checked});
+    };
+    return el("label", {className: "meta"}, box, ` ${p.profile}${other}`);
+  });
+  return el("div", {className: "overrides"}, el("div", {className: "meta", textContent: "Also use for:"}), ...boxes);
 }
 
 function castingCard(v) {
@@ -190,8 +220,10 @@ function castingCard(v) {
       ? [previewBlock(v, c),
          el("div", {className: "preview"},
            el("div", {className: "meta", textContent: "As cast, in its own language:"}),
-           el("audio", {controls: true, preload: "none", src: c.url}))]
-      : [el("audio", {controls: true, preload: "none", src: c.url})]),
+           player(c.url))]
+      : [player(c.url)]),
+    c.overrides.length ? el("div", {className: "meta used", textContent: `Used by ${c.overrides.map(t => t.split(".")[0]).join(", ")}`}) : null,
+    overrideBlock(v, c),
     // A choice can be undone: until one is chosen again, no lines are cloned from this voice.
     c.n === v.chosen ? el("div", {className: "actions"}, el("span", {className: "meta", textContent: "chosen"}),
                           el("button", {textContent: "Undo choice", onclick: () => post("/choose", {voice: v.voice, n: 0})}))
@@ -206,7 +238,9 @@ function castingCard(v) {
   const flag = v.flag ? el("span", {className: `state ${v.flag}`, textContent: v.flag}) : null;
   return el("div", {className: "card casting"},
     el("div", {}, el("strong", {textContent: v.voice}),
-       el("div", {className: "meta", textContent: `${v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"} · ${v.candidates.length} candidate(s), newest last`}),
+       el("div", {className: "meta", textContent: `${v.override ? "overridden" : v.cast ? (v.chosen ? "cast here" : "cast in the game") : "not cast"} · ${v.candidates.length} candidate(s), newest last`}),
+       // An overridden voice says so first: its own candidates and choice are not used.
+       v.override ? el("div", {className: "warn", textContent: `Overridden: uses ${v.override.voice} #${v.override.n} in place of its own`}) : null,
        v.refusal ? el("div", {className: "warn", textContent: `Refused: ${v.refusal}`}) : null),
     flag || el("span"),
     el("div", {className: "actions"}, description,
@@ -217,15 +251,27 @@ function castingCard(v) {
 
 function render() {
   if (!state) return;
+  drawn = received;
+  players = new Map([...document.querySelectorAll("audio")].map(a => [a.getAttribute("src"), a]));
   renderTabs();
   const main = document.getElementById("main");
   const voices = state.voices.filter(voiceShown);
   const blocks = [];
   let total = 0, rendered = 0;
   if (tab === "casting") {
-    total = voices.length;
-    blocks.push(...voices.slice(0, limit).map(castingCard));
-    rendered = Math.min(limit, total);
+    // Grouped by ancestry, so one accent's voices are heard side by side; within it by
+    // role, then sex. The ancestry heading counts every voice of it, shown or not.
+    const byAncestry = {};
+    for (const v of voices) (byAncestry[v.ancestry] ||= []).push(v);
+    for (const ancestry of Object.keys(byAncestry).sort()) {
+      const group = byAncestry[ancestry].sort((a, b) => a.profile.localeCompare(b.profile) || a.sex.localeCompare(b.sex));
+      total += group.length;
+      if (rendered >= limit) continue;
+      const page = group.slice(0, limit - rendered);
+      rendered += page.length;
+      blocks.push(el("h2", {}, ancestry, el("small", {textContent: `${group.length} voice(s)`})));
+      blocks.push(...page.map(castingCard));
+    }
   } else {
     const test = TABS.find(t => t[0] === tab)[2];
     const byVoice = {};
@@ -248,20 +294,31 @@ function render() {
   main.replaceChildren(...(blocks.length ? blocks : [el("p", {className: "empty", textContent: "Nothing here."})]));
 }
 
-async function refresh() {
-  // Leave the page alone while something is playing or being typed.
+// The state as last received and as last drawn, and the order it was asked for in.
+let received = "", drawn = null, asked = 0, answered = 0;
+// `force` redraws an unchanged state too, to reset a button whose request failed.
+async function refresh(force = false) {
+  const turn = ++asked;
+  const response = await fetch("/state.json");
+  const text = await response.text();
+  if (!response.ok || turn < answered) return;  // a slow poll must not undo a newer answer
+  answered = turn;
+  received = text;
+  state = JSON.parse(text);
+  voiceByKey = Object.fromEntries(state.voices.map(v => [v.voice, v]));
+  if (force) drawn = null;
+  if (received === drawn) return;
+  // Leave the page alone while something is playing or being typed. Asked only here:
+  // the fetch takes seconds, and a clip may have been started during it.
   const busy = [...document.querySelectorAll("audio")].some(a => !a.paused)
     || ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName);
-  const response = await fetch("/state.json");
-  state = await response.json();
-  voiceByKey = Object.fromEntries(state.voices.map(v => [v.voice, v]));
   if (!busy) render();
 }
 for (const f of FACETS)
   document.getElementById(f).onchange = e => { facet[f] = e.target.value; limit = PAGE; localStorageSet(f, facet[f]); render(); };
 document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; limit = PAGE; localStorageSet("scope", scopeFilter); render(); };
 refresh();
-setInterval(refresh, 5000);
+setInterval(() => refresh(), 5000);
 </script>
 </body>
 </html>

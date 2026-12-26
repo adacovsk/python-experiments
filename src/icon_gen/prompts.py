@@ -40,14 +40,16 @@ STYLE_FILE = HERE / "styles.json"
 #   beside the engraved portraits, so items take the portraits' engraving wording. Their
 #   light is soft, not "one hard light against deep shadow": an item is cut out by its
 #   difference from the black background, and a shadowed side would be cut away with it.
-STYLE_KEYS = ("icons", "items", "portraits", "monsters")
+# - Deities: some are people, some beasts, some have no body at all, so their line names
+#   neither clothing nor a hide nor a head; what the figure is comes from the subject.
+STYLE_KEYS = ("icons", "items", "portraits", "monsters", "deities")
 # Only read with CFG above 1; at the distilled models' settings it is inert, which is
 # why the composer fades picture edges rather than relying on it.
 NEGATIVE = "text, letters, numbers, words, border, frame, photo, multiple objects, clutter, watermark"
 
 
 def style_key(records: str, portrait: bool) -> str:
-    if records in ("monsters", "items"):
+    if records in ("monsters", "items", "deities"):
         return records
     return "portraits" if portrait else "icons"
 
