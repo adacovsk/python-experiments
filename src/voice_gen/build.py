@@ -44,6 +44,7 @@ import plan as plans
 from paths import OUTPUT, REPO, SPACE, pixi, token
 from space import QuotaExhausted, Space, SpaceUnavailable, TakeFailed
 from store import TEMPERATURE, TOP_P, Queue, Store, read_json, write_atomically, write_json
+from tempo import stretch
 
 # Candidate voices made per `--cast` voice, to choose between in the gallery.
 CANDIDATES = 1
@@ -361,7 +362,8 @@ def export(store: Store, repo: Path) -> None:
         if store.state(clip, flags) == "approved":
             take = store.take(clip.key)
             takes[clip.key] = {k: v for k, v in take.items() if k not in ("wav", "mtime")}
-            audio[f"audio/{clip.voice}/{clip.line_id}.wav"] = take["wav"].read_bytes()
+            takes[clip.key]["tempo"] = factor = store.take_tempo(clip, take)
+            audio[f"audio/{clip.voice}/{clip.line_id}.wav"] = level(stretch(take["wav"].read_bytes(), factor))
             stamps[clip.key] = take["mtime"]
     if not references and not takes:
         print("Nothing approved that the game does not already have.")
