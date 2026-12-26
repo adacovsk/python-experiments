@@ -1,0 +1,13 @@
+{
+ "bonuses-barred": "Can't benefit from circumstance or status bonuses. Penalties of those types still apply.",
+ "compelled": "Owes actions to a compelling effect, such as obeying a shouted order or paying tribute. At the start of each turn it spends some of them before it can act freely, and the condition ends once nothing is owed. A timed compulsion takes the same actions every turn until its rounds run out.",
+ "hostility-barred": "Can't use hostile actions against the one creature that charmed it, but can still act against everyone else. Nothing that creature does ends it early.",
+ "hostility-barred-until-hostile": "Can't use hostile actions against the one creature that charmed it, but can still act against everyone else. Ends if that creature takes a hostile action against it.",
+ "move-restricted": "Can't use move actions except Stride, and a Stride carries it at most half its Speed.",
+ "no-reactions": "Can't use reactions. It has no other effect (a fit of laughter, for example).",
+ "pacified": "Can't use hostile actions. Ends as soon as another creature is hostile to it.",
+ "pacified-unbreakable": "Can't use hostile actions, and another creature turning hostile to it doesn't end the condition.",
+ "penalized-against": "A circumstance penalty to attack and damage rolls against the one creature that turned its anger aside. Its attacks on anyone else are unaffected.",
+ "silenced": "Can't make any sound, so it can't cast spells that need a verbal component.",
+ "speed-penalty": "A status penalty to all of its Speeds."
+}

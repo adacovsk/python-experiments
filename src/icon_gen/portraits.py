@@ -283,7 +283,11 @@ def load_npcs(repo: Path) -> dict[str, Ability]:
                 kind=f"NPCs · {role['name']}", traits=(), mechanics=(), damage_type=None,
                 actions="passive", area=None,
                 subject="; ".join(x for x in (
-                    f"{vary.who(key, a_key, ancestry['name'].lower())}: "
+                    # The role is named here, on the one figure, and its line starts at
+                    # the clothing ("in plain vestments..."): a line opening with its own
+                    # noun ("a village priest in...") painted a second, human figure
+                    # beside the ancestry's.
+                    f"{vary.who(key, a_key, ancestry['name'].lower(), role['name'].lower())}: "
                     f"{_look(parts['ancestry'], a_key, ancestry['name'].lower())}",
                     parts["ancestry_form"].get(form, ""),
                     _dress(parts, a_key),

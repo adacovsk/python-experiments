@@ -17,6 +17,11 @@ from paths import data_dirs, data_file
 
 TRADITIONS = ("arcane", "divine", "occult", "primal")
 
+# What the conditions the game invented do, written from the game's own rules (the
+# doc comments on `Condition` in `src/components/status_effects/condition.rs`): the
+# reference has no record for them, so without this their cards would be blank.
+GAME_CONDITION_NOTES = json.loads((Path(__file__).resolve().parent / "condition_notes.json").read_text())
+
 # Mechanic kinds whose area lands on the caster's side, by the same reading the game
 # makes (`AbilityMechanic::area_side`): the kind itself states harm or help.
 HARMFUL = {"Damage", "Debuff", "DamageOverTime", "TerrainHazard", "MultipleAttack", "AuraCondition"}
@@ -153,15 +158,16 @@ def load_conditions(repo: Path, sides: dict[str, list[str]]) -> dict[str, Abilit
     pipeline renders. A condition has no mechanics to read harm or help from, so its
     side comes from `sides` (palette.toml's `[condition_side]`); anything it does not
     list is harmful, which is most of them. The game's record is a name and a badge,
-    so what the condition does is the reference's text, as `notes`: a description would
-    become the prompt of a condition with no concept."""
+    so what the condition does is the reference's text, as `notes` (or, for a condition
+    the reference has no record of, `GAME_CONDITION_NOTES`): a description would become
+    the prompt of a condition with no concept."""
     data = json.loads(data_file(repo, "conditions.json").read_text())
     side_of = {key: side for side, keys in sides.items() for key in keys}
     return {
         key: Ability(
             key=key, name=entry.get("name", key), description="", kind="Condition",
             traits=(), mechanics=(), damage_type=None, actions="passive", area=None,
-            stated_side=side_of.get(key, "harmful"), notes=reference.condition(key),
+            stated_side=side_of.get(key, "harmful"), notes=reference.condition(key) or GAME_CONDITION_NOTES.get(key, ""),
         )
         for key, entry in data["indicators"].items()
     }
@@ -173,13 +179,15 @@ def load_effects(repo: Path, conditions: set[str]) -> dict[str, Ability]:
 
     One record per direction the data actually uses, `<key>_buff` and `<key>_debuff`,
     each sided by its mechanic kind, so +AC and -AC share a picture but not a palette.
-    The description lists the abilities that apply it, as context for its concept.
+    The description lists the abilities that apply it, as context for its concept; the
+    notes add what each of them says it does, since the names alone ("Overwhelming Blow")
+    do not tell a reviewer what the effect is.
 
     Only ability records are read, never item records. The effect a consumed potion,
     elixir, poison or other item applies is shown with that item's own icon, so it is
     never painted a picture of its own here.
     """
-    used: dict[tuple[str, str], list[str]] = {}
+    used: dict[tuple[str, str], dict[str, str]] = {}
     for path in sorted(p for d in data_dirs(repo) for p in d.rglob("*.json")):
         try:
             data = json.loads(path.read_text())
@@ -196,16 +204,17 @@ def load_effects(repo: Path, conditions: set[str]) -> dict[str, Ability]:
                 key = base if suffix.isdigit() and base else body["effect_type"]
                 if key in conditions or key.replace("_", "-") in conditions:
                     continue
-                used.setdefault((key, kind), []).append(record.get("name", ""))
+                used.setdefault((key, kind), {})[record.get("name", "")] = record.get("description", "")
     return {
         f"{key}_{kind.lower()}": Ability(
             key=f"{key}_{kind.lower()}",
             name=f"{key.replace('_', ' ').capitalize()} {'up' if kind == 'Buff' else 'down'}",
-            description="Applied by: " + ", ".join(sorted(set(names))[:6]),
+            description="Applied by: " + ", ".join(sorted(appliers)[:6]),
             kind="Effect", traits=(), mechanics=(kind,), damage_type=None,
             actions="passive", area=None, picture=key,
+            notes="\n\n".join(f"{name}: {text}" for name, text in sorted(appliers.items())[:6] if text),
         )
-        for (key, kind), names in sorted(used.items())
+        for (key, kind), appliers in sorted(used.items())
     }
 
 

@@ -24,8 +24,9 @@ def data_dirs(repo: Path) -> list[Path]:
 
 
 def data_file(repo: Path, name: str) -> Path:
-    """The one pack that carries the data file `name` (`conditions.json`)."""
-    found = [d / name for d in data_dirs(repo) if (d / name).exists()]
+    """The one place that carries the data file `name`: a content pack (`npcs.json`) or
+    the engine's own tables (`conditions.json`)."""
+    found = [d / name for d in (*data_dirs(repo), repo / "assets/engine/data/en") if (d / name).exists()]
     if len(found) != 1:
-        raise FileNotFoundError(f"{name}: expected in exactly one pack under {repo}/assets/packs, found {len(found)}")
+        raise FileNotFoundError(f"{name}: expected exactly once under {repo}/assets/packs or assets/engine, found {len(found)}")
     return found[0]
