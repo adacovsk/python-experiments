@@ -13,6 +13,7 @@
       replaced/<voice>/<line>.<stamp>.wav  takes a regeneration replaced
       casting.json                voice -> a casting description edited in the gallery
       directions.json             clip -> an acting direction edited in the gallery
+      tempos.json                 clip or cast/<voice>/<n> -> a speed set in the gallery (tempo.py)
       reviewed.json               clip -> the mtime of the take that was approved
       exported.json               what the game has already ingested
       queue/                      flags set in the gallery (Queue)
@@ -29,6 +30,7 @@ import time
 from pathlib import Path
 
 import plan as plans
+from tempo import tempo
 
 # A take sampled the way the official Space does: temperature 1, top-p 0.9.
 TEMPERATURE, TOP_P = 1.0, 0.9
@@ -243,6 +245,62 @@ class Store:
             return None
         candidate = next((c for c in self.candidates(found["voice"]) if c["n"] == found["n"]), None)
         return {**candidate, "source": found["voice"]} if candidate else None
+
+    # Speeds (tempo.py) --------------------------------------------------------------------
+
+    @staticmethod
+    def candidate_key(voice: str, n: int) -> str:
+        return f"cast/{voice}/{n}"
+
+    def candidate_tempo(self, voice: str, candidate: dict) -> float | None:
+        """The speed of candidate `candidate` of `voice`: the one set in the gallery, else
+        measured from its English, which is its preview when it was cast in another language.
+        None while it has neither."""
+        chosen = read_json(self.out / "tempos.json").get(self.candidate_key(voice, candidate["n"]))
+        if chosen:
+            return chosen
+        heard = candidate["preview"]
+        if heard:
+            return tempo(heard["wav"], heard["text"])
+        if self.plan().voices[voice].get("casting_transcript"):
+            return None
+        return tempo(candidate["wav"], candidate["transcript"])
+
+    def voice_source(self, voice: str) -> tuple[str, dict] | None:
+        """The candidate `voice` is cloned from and the voice it was cast for, if it is on disk."""
+        override = self.override(voice)
+        if override:
+            return override["source"], override
+        chosen = self.chosen(voice)
+        return (voice, chosen) if chosen else None
+
+    def voice_tempo(self, voice: str) -> float | None:
+        """The speed of every line of `voice` that has none of its own."""
+        source = self.voice_source(voice)
+        return self.candidate_tempo(*source) if source else None
+
+    def take_tempo(self, clip: plans.Clip, take: dict) -> float:
+        return (read_json(self.out / "tempos.json").get(clip.key) or self.voice_tempo(clip.voice)
+                or tempo(take["wav"], clip.text))
+
+    def set_tempo(self, key: str, factor: float | None) -> None:
+        """Set the speed of a clip or a candidate (`candidate_key`), or None to go back to the
+        one it has by itself. Takes it changes that the game already has are due for export again."""
+        tempos = read_json(self.out / "tempos.json")
+        if factor is None:
+            tempos.pop(key, None)
+        else:
+            tempos[key] = factor
+        write_json(self.out / "tempos.json", tempos)
+        exported = read_json(self.out / "exported.json")
+        stamps = exported.get("takes", {})
+        clips = self.plan().clips
+        followers = {voice for voice in {clips[k].voice for k in stamps if k in clips}
+                     if (source := self.voice_source(voice)) and self.candidate_key(source[0], source[1]["n"]) == key}
+        changed = [k for k in stamps if k == key or (k in clips and k not in tempos and clips[k].voice in followers)]
+        if changed:
+            exported["takes"] = {k: v for k, v in stamps.items() if k not in changed}
+            write_json(self.out / "exported.json", exported)
 
     def overridden_by(self, voice: str, n: int) -> list[str]:
         """The voices that use candidate `n` of `voice` in place of their own."""

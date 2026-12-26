@@ -17,6 +17,7 @@ With `--auto` it also casts every voice and records the lines of chosen voices, 
   POST /discard    delete a candidate that is not the chosen one, nor used by another voice
   POST /review     approve (or un-approve) takes; only approved takes are exported
   POST /direction  set a line's acting direction, optionally flagging a new take
+  POST /tempo      set how fast a clip or a candidate is played, or go back to its own speed (`tempo` null)
   POST /casting    rewrite a voice's casting description
 
 Bound to 127.0.0.1 only. Keys come from the page, so only known voices and clips
@@ -39,6 +40,7 @@ import plan as plans
 from paths import OUTPUT, REPO, SPACE, token
 from space import QuotaExhausted, SpaceUnavailable
 from store import Queue, Store, read_json, write_json
+from tempo import TEMPO_RANGE, tempo
 
 HERE = Path(__file__).resolve().parent
 LOCK = threading.Lock()
@@ -121,6 +123,7 @@ class Handler(SimpleHTTPRequestHandler):
         return {
             "n": c["n"], "url": self.url(c["wav"], c["mtime"]), "transcript": c["transcript"],
             "overrides": self.store.overridden_by(voice, c["n"]),
+            "key": self.store.candidate_key(voice, c["n"]), "tempo": self.store.candidate_tempo(voice, c) or 1,
             "preview": {"url": self.url(preview["wav"], preview["mtime"]), "text": preview["text"],
                         "direction": preview["direction"], "cut_off": preview.get("finish_reason") == TRUNCATED}
             if preview else None,
@@ -152,6 +155,8 @@ class Handler(SimpleHTTPRequestHandler):
         # thousands of clips.
         directions = read_json(self.store.out / "directions.json")
         flags = self.store.queue.states()
+        tempos = read_json(self.store.out / "tempos.json")
+        voice_tempo = functools.cache(self.store.voice_tempo)
         for clip in sorted(plan.clips.values(), key=lambda c: c.order):
             take = self.store.take(clip.key)
             clips.append({
@@ -159,6 +164,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "roles": clip.roles, "state": (state := self.store.state(clip, flags)), "direction": directions.get(clip.key, ""),
                 "refusal": self.store.queue.refusal(Queue.take(clip.key)) if state == "refused" else "",
                 "url": self.url(take["wav"], take["mtime"]) if take else None,
+                "tempo": (tempos.get(clip.key) or voice_tempo(clip.voice) or tempo(take["wav"], clip.text)) if take else 1,
                 "cut_off": bool(take and take.get("finish_reason") == TRUNCATED),
             })
         recorder = self.recorder.status if self.recorder else \
@@ -192,7 +198,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = {"/queue": self.post_queue, "/cast": self.post_cast, "/choose": self.post_choose,
-                 "/review": self.post_review, "/discard": self.post_discard, "/override": self.post_override, "/direction": self.post_direction, "/casting": self.post_casting}
+                 "/review": self.post_review, "/discard": self.post_discard, "/override": self.post_override, "/direction": self.post_direction, "/tempo": self.post_tempo, "/casting": self.post_casting}
         handler = route.get(self.path.split("?", 1)[0])
         if handler is None:
             self.send_error(404)
@@ -308,6 +314,25 @@ class Handler(SimpleHTTPRequestHandler):
         write_json(self.store.out / "directions.json", directions)
         if body.get("regenerate"):
             self.store.queue.flag(Queue.take(key))
+        self.send_json({})
+
+    def post_tempo(self, body: dict, voice: str, key: str) -> None:
+        if voice:
+            n = int(body.get("n", 0))
+            if not any(c["n"] == n for c in self.store.candidates(voice)):
+                self.send_error(400, "no such candidate")
+                return
+            key = self.store.candidate_key(voice, n)
+        if not key:
+            self.send_error(400, "name a clip or a candidate")
+            return
+        factor = body.get("tempo")
+        if factor is not None:
+            factor = round(float(factor), 2)
+            if not TEMPO_RANGE[0] <= factor <= TEMPO_RANGE[1]:
+                self.send_error(400, f"a speed is from {TEMPO_RANGE[0]} to {TEMPO_RANGE[1]}")
+                return
+        self.store.set_tempo(key, factor)
         self.send_json({})
 
     def post_casting(self, body: dict, voice: str, _key: str) -> None:
