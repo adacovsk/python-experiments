@@ -138,7 +138,7 @@ def load(repo: Path) -> dict[str, Ability]:
             area = next((next(iter(body["area"])) for _, body in mechanics if isinstance(body.get("area"), dict)), None)
             abilities[key] = Ability(
                 key=key,
-                name=record.get("name", key),
+                name=_ungraded(record.get("name", key), " "),
                 description=record.get("description", ""),
                 kind=record.get("type", "General"),
                 traits=tuple(record.get("traits", [])),
@@ -348,7 +348,7 @@ def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
         grade = max(words) if words else STANDARD_GRADE if members.get(family, 0) > 1 else 0
         items[key] = Ability(
             key=key,
-            name=record.get("name") or key.replace("_", " ").title(),
+            name=_ungraded(record.get("name") or key.replace("_", " ").title(), " "),
             description=record.get("description", "") or (f"Carries {spell.name}" if spell else _item_facts(record)),
             kind=kind,
             traits=spell.traits if spell else traits,
