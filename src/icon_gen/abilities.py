@@ -131,6 +131,8 @@ def load(repo: Path) -> dict[str, Ability]:
         if not isinstance(records, dict):
             continue
         for key, record in records.items():
+            if key.endswith("_effect"):
+                continue
             mechanics = [_mechanic(entry) for entry in record.get("mechanics", [])]
             damage = next((body["damage_type"] for _, body in mechanics if isinstance(body.get("damage_type"), str)), None)
             area = next((next(iter(body["area"])) for _, body in mechanics if isinstance(body.get("area"), dict)), None)
@@ -303,7 +305,7 @@ def load_items(repo: Path, spells: dict[str, Ability]) -> dict[str, Ability]:
         if category == "wands":
             spell = spells.get(record.get("spell_key", ""))
             return f"wand_{spell.tradition}" if spell and spell.tradition in WAND_SUBJECTS else "wand"
-        return SPELL_CARRIERS.get(category) or _ungraded(key, "_")
+        return SPELL_CARRIERS.get(category) or _ungraded(key.removesuffix("_effect"), "_")
 
     members: dict[str, int] = {}
     for key, (category, record) in found.items():
