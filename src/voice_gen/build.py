@@ -127,13 +127,16 @@ class Build:
         parts = self.store.plan().voices[voice]
         return bool(parts.get("casting_transcript") and parts.get("accent_direction"))
 
-    def cast(self, voice: str) -> None:
+    def cast(self, voice: str) -> bool:
         """One more candidate voice for `voice`, then its English. Every candidate still
         waiting on its English gets it first, so none is cast while another is unheard."""
         self.finish_previews()
+        if self.store.override(voice):
+            return False
         n = self.candidate(voice)
         if self.previewed(voice):
             self.try_preview(voice, n)
+        return True
 
     def candidate(self, voice: str) -> int:
         """Cast one candidate voice for `voice` and return its number. It speaks the plan's
@@ -209,6 +212,8 @@ class Build:
         apart from ones whose preview failed."""
         flags = self.store.queue.states() if flags is None else flags
         for voice in sorted(self.store.plan().voices):
+            if self.store.override(voice):
+                continue
             if self.previewed(voice):
                 for c in self.store.candidates(voice):
                     if self.store.preview(voice, c["n"]) is None and flags.get(Queue.preview(voice, c["n"])) != "refused":
@@ -278,6 +283,9 @@ class Build:
             claimed, request = claim
             kind, _, rest = name.partition("~")
             try:
+                if kind == "cast" and rest in current.voices and self.store.override(rest):
+                    self.store.queue.done(claimed)
+                    continue
                 if kind == "cast" and rest in current.voices:
                     # Counted down as each candidate lands, so a flag put back when the
                     # allowance runs out (or the Space stops answering) before that
