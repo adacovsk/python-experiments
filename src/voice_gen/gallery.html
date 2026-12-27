@@ -81,6 +81,7 @@ const TABS = [
   ["approved", "Approved", c => c.state === "approved"],
   ["game", "In game", c => c.state === "in game"],
   ["casting", "Casting", null],
+  ["unfilled", "Unfilled", null],
 ];
 // A voice is <profile>.<ancestry>.<sex>: one filter per part, so 288 voices stay navigable.
 const FACETS = ["profile", "ancestry", "sex"];
@@ -292,11 +293,11 @@ function render() {
   const voices = state.voices.filter(voiceShown);
   const blocks = [];
   let total = 0, rendered = 0;
-  if (tab === "casting") {
-    // Grouped by ancestry, so one accent's voices are heard side by side; within it by
+  if (tab === "casting" || tab === "unfilled") {    // Grouped by ancestry, so one accent's voices are heard side by side; within it by
     // role, then sex. The ancestry heading counts every voice of it, shown or not.
     const byAncestry = {};
-    for (const v of voices) (byAncestry[v.ancestry] ||= []).push(v);
+    const listed = tab === "unfilled" ? voices.filter(v => !v.cast) : voices;
+for (const v of listed) (byAncestry[v.ancestry] ||= []).push(v);
     for (const ancestry of Object.keys(byAncestry).sort()) {
       const group = byAncestry[ancestry].sort((a, b) => a.profile.localeCompare(b.profile) || a.sex.localeCompare(b.sex));
       total += group.length;
