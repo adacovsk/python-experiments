@@ -239,15 +239,16 @@ class Build:
         it alternates, so a voice just chosen starts recording before every other
         voice has its candidate. Something that fails is marked refused and skipped,
         as a flag would be."""
-        current = self.store.plan()
-        flags = self.store.queue.states()
+        store = self.store.reading()
+        current = store.plan()
+        flags = store.queue.states()
         cast = next((v for v in sorted(current.voices)
-                     if not self.store.candidates(v) and not self.store.override(v)
+                     if not store.candidates(v) and not store.override(v)
                      and flags.get(Queue.cast(v)) != "refused"), None)
         preview = next(self.missing_previews(flags), None)
         take = next((c for c in sorted(current.clips.values(), key=lambda c: c.order)
-                     if self.store.reference(c.voice) is not None
-                     and self.store.state(c, flags) in ("missing", "stale")), None)
+                     if store.reference(c.voice) is not None
+                     and store.state(c, flags) in ("missing", "stale")), None)
         self.casting_turn = not self.casting_turn
         if preview:
             # Before anything else: a candidate is judged by its English, so none is left
