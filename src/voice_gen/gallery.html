@@ -81,13 +81,17 @@ const TABS = [
   ["approved", "Approved", c => c.state === "approved"],
   ["game", "In game", c => c.state === "in game"],
   ["casting", "Casting", null],
-  ["unfilled", "Unfilled", null],
+  ["cast", "Cast", null],
 ];
+// The tabs that list voices rather than lines: those with no voice yet, and those with
+// one, where a choice is undone or a candidate is lent to other roles.
+const VOICE_TABS = {casting: v => !v.cast, cast: v => v.cast};
 // A voice is <profile>.<ancestry>.<sex>: one filter per part, so 288 voices stay navigable.
 const FACETS = ["profile", "ancestry", "sex"];
 // Cards rendered per tab before "Show more": thousands of clips would stall the page.
 const PAGE = 100;
-let tab = localStorageGet("tab") || "review", state = null, voiceByKey = {}, limit = PAGE;
+let tab = localStorageGet("tab"), state = null, voiceByKey = {}, limit = PAGE;
+if (!TABS.some(([id]) => id === tab)) tab = "review";
 let scopeFilter = localStorageGet("scope") || "";
 const facet = Object.fromEntries(FACETS.map(f => [f, localStorageGet(f) || ""]));
 const voiceShown = v => FACETS.every(f => !facet[f] || v[f] === facet[f]);
@@ -141,7 +145,7 @@ function renderTabs() {
   const nav = document.getElementById("tabs");
   nav.replaceChildren(...TABS.map(([id, label, test]) => {
     const count = test ? state.clips.filter(c => shown(c) && test(c)).length
-                       : state.voices.filter(v => voiceShown(v) && !v.cast).length;
+                       : state.voices.filter(v => voiceShown(v) && VOICE_TABS[id](v)).length;
     return el("button", {textContent: `${label} (${count})`, ariaPressed: String(tab === id),
                          onclick: () => { tab = id; limit = PAGE; localStorageSet("tab", id); render(); }});
   }));
@@ -293,11 +297,11 @@ function render() {
   const voices = state.voices.filter(voiceShown);
   const blocks = [];
   let total = 0, rendered = 0;
-  if (tab === "casting" || tab === "unfilled") {    // Grouped by ancestry, so one accent's voices are heard side by side; within it by
-    // role, then sex. The ancestry heading counts every voice of it, shown or not.
+  if (VOICE_TABS[tab]) {
+    // Grouped by ancestry, so one accent's voices are heard side by side; within it by
+    // role, then sex. The ancestry heading counts every voice of it in this tab, rendered or not.
     const byAncestry = {};
-    const listed = tab === "unfilled" ? voices.filter(v => !v.cast) : voices;
-for (const v of listed) (byAncestry[v.ancestry] ||= []).push(v);
+    for (const v of voices.filter(VOICE_TABS[tab])) (byAncestry[v.ancestry] ||= []).push(v);
     for (const ancestry of Object.keys(byAncestry).sort()) {
       const group = byAncestry[ancestry].sort((a, b) => a.profile.localeCompare(b.profile) || a.sex.localeCompare(b.sex));
       total += group.length;
