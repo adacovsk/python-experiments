@@ -136,6 +136,10 @@ function speedControl(item, body, holder) {
     el("button", {textContent: "+", ariaLabel: "Faster", onclick: () => save(item.tempo + 0.1)}));
 }
 async function post(path, body) {
+  // Shown as taken at once: the redraw that follows waits for the server. If the request
+  // is lost, the next poll redraws and so gives the button back.
+  drawn = null;
+  if (document.activeElement?.tagName === "BUTTON") document.activeElement.disabled = true;
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   if (!response.ok) alert(`${path}: ${response.status} ${await response.text()}`);
   await refresh(true);
@@ -357,7 +361,9 @@ for (const f of FACETS)
   document.getElementById(f).onchange = e => { facet[f] = e.target.value; limit = PAGE; localStorageSet(f, facet[f]); render(); };
 document.getElementById("scope").onchange = e => { scopeFilter = e.target.value; limit = PAGE; localStorageSet("scope", scopeFilter); render(); };
 refresh();
-setInterval(() => refresh(), 5000);
+// A page nobody is looking at asks for nothing, and catches up when it is looked at.
+setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>

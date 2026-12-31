@@ -24,6 +24,7 @@ so a regenerated take comes back up for review on its own.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
@@ -163,6 +164,16 @@ class Store:
         self.out = out
         self.queue = Queue(out / "queue")
         self._plan: tuple[int, plans.Plan] | None = None
+        # clip key -> its take's record and the mtime of the file it was parsed from.
+        self._records: dict[str, tuple[int, dict]] = {}
+
+    def read(self, name: str) -> dict:
+        """One of the gallery's files, to look things up in and not to change."""
+        return read_json(self.out / name)
+
+    def reading(self) -> Reading:
+        """This store as it is at this moment, for one pass over every voice or clip."""
+        return Reading(self)
 
     # The plan -------------------------------------------------------------------------
 
@@ -184,7 +195,7 @@ class Store:
     # Voices -----------------------------------------------------------------------------
 
     def description(self, voice: str) -> str:
-        return read_json(self.out / "casting.json").get(voice) or self.plan().voices[voice]["casting_description"]
+        return self.read("casting.json").get(voice) or self.plan().voices[voice]["casting_description"]
 
     def candidates(self, voice: str) -> list[dict]:
         """Every candidate voice for `voice`, oldest first, each its record plus `n`, `wav`, `mtime`."""
@@ -234,13 +245,13 @@ class Store:
 
     def chosen(self, voice: str) -> dict | None:
         """The candidate approved in the gallery as this voice, if it is still on disk."""
-        n = read_json(self.out / "chosen.json").get(voice)
+        n = self.read("chosen.json").get(voice)
         return next((c for c in self.candidates(voice) if c["n"] == n), None)
 
     def override(self, voice: str) -> dict | None:
         """The other voice's candidate that `voice` uses in place of its own, if one is set
         and still on disk; the candidate's record plus `source`, the voice it was cast for."""
-        found = read_json(self.out / "overrides.json").get(voice)
+        found = self.read("overrides.json").get(voice)
         if not found:
             return None
         candidate = next((c for c in self.candidates(found["voice"]) if c["n"] == found["n"]), None)
@@ -256,7 +267,7 @@ class Store:
         """The speed of candidate `candidate` of `voice`: the one set in the gallery, else
         measured from its English, which is its preview when it was cast in another language.
         None while it has neither."""
-        chosen = read_json(self.out / "tempos.json").get(self.candidate_key(voice, candidate["n"]))
+        chosen = self.read("tempos.json").get(self.candidate_key(voice, candidate["n"]))
         if chosen:
             return chosen
         heard = candidate["preview"]
@@ -280,7 +291,7 @@ class Store:
         return self.candidate_tempo(*source) if source else None
 
     def take_tempo(self, clip: plans.Clip, take: dict) -> float:
-        return (read_json(self.out / "tempos.json").get(clip.key) or self.voice_tempo(clip.voice)
+        return (self.read("tempos.json").get(clip.key) or self.voice_tempo(clip.voice)
                 or tempo(take["wav"], clip.text))
 
     def set_tempo(self, key: str, factor: float | None) -> None:
@@ -304,7 +315,7 @@ class Store:
 
     def overridden_by(self, voice: str, n: int) -> list[str]:
         """The voices that use candidate `n` of `voice` in place of their own."""
-        return sorted(target for target, found in read_json(self.out / "overrides.json").items()
+        return sorted(target for target, found in self.read("overrides.json").items()
                       if found == {"voice": voice, "n": n})
 
     def reference(self, voice: str) -> dict | None:
@@ -338,6 +349,29 @@ class Store:
             return None
         return {**json.loads(meta.read_text()), "wav": wav, "mtime": wav.stat().st_mtime_ns}
 
+    def takes(self) -> dict[str, dict]:
+        """Every take on disk by clip key, each as `take` gives it. One listing per voice,
+        and only a record that changed is parsed again: asking `take` about each of the
+        thousands of clips takes seconds."""
+        found = {}
+        root = self.out / "takes"
+        for directory in os.scandir(root) if root.exists() else ():
+            files = {entry.name: entry for entry in os.scandir(directory)}
+            for name, meta in files.items():
+                line_id, suffix = os.path.splitext(name)
+                wav = files.get(f"{line_id}.wav")
+                if suffix != ".json" or wav is None:
+                    continue
+                key = f"{directory.name}/{line_id}"
+                try:
+                    stamp, mtime = meta.stat().st_mtime_ns, wav.stat().st_mtime_ns
+                    if self._records.get(key, (None,))[0] != stamp:
+                        self._records[key] = (stamp, json.loads(Path(meta.path).read_text()))
+                except FileNotFoundError:  # being replaced this moment
+                    continue
+                found[key] = {**self._records[key][1], "wav": Path(wav.path), "mtime": mtime}
+        return found
+
     def save_take(self, clip_key: str, wav_bytes: bytes, record: dict) -> None:
         wav, meta = self.take_paths(clip_key)
         if wav.exists():
@@ -349,7 +383,7 @@ class Store:
         write_atomically(wav, wav_bytes)
 
     def direction(self, clip_key: str) -> str:
-        return read_json(self.out / "directions.json").get(clip_key, "")
+        return self.read("directions.json").get(clip_key, "")
 
     def state(self, clip: plans.Clip, flags: dict[str, str] | None = None) -> str:
         """Where a clip stands: queued / rendering / refused / missing / stale / review /
@@ -361,12 +395,31 @@ class Store:
         take = self.take(clip.key)
         if take is None:
             return "in game" if clip.status == "current" else "missing"
-        exported = read_json(self.out / "exported.json").get("takes", {})
+        exported = self.read("exported.json").get("takes", {})
         reference = self.reference(clip.voice)
         if take["text_sha256"] != clip.text_sha256 or reference is None or take["reference_pcm_sha256"] != reference["pcm_sha256"]:
             return "in game" if clip.status == "current" else "stale"
         if exported.get(clip.key) == take["mtime"] and clip.status == "current":
             return "in game"
-        if read_json(self.out / "reviewed.json").get(clip.key) == take["mtime"]:
+        if self.read("reviewed.json").get(clip.key) == take["mtime"]:
             return "approved"
         return "review"
+
+
+class Reading(Store):
+    """A `Store` that reads each thing once, for a pass over every voice or clip: many
+    clips share a voice, and a voice is worked out from several files. Made for one pass
+    and dropped, so nothing it remembers outlives a change; nothing is written through it."""
+
+    def __init__(self, store: Store):
+        self.out, self.queue, self._records = store.out, store.queue, store._records
+        self._plan = (0, store.plan())
+        self._takes = store.takes()
+        for name in ("read", "candidates", "override", "reference", "voice_tempo"):
+            setattr(self, name, functools.cache(getattr(self, name)))
+
+    def plan(self) -> plans.Plan:
+        return self._plan[1]
+
+    def take(self, clip_key: str) -> dict | None:
+        return self._takes.get(clip_key)

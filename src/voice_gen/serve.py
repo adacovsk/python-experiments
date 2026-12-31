@@ -114,57 +114,57 @@ class Handler(SimpleHTTPRequestHandler):
 
     def url(self, path: Path, mtime: int) -> str:
         # The mtime busts the browser's cache when a take is replaced in place.
-        return f"/{path.relative_to(self.store.out).as_posix()}?v={mtime}"
+        # Every path is under `out`; `relative_to` is slow over thousands of takes.
+        return f"{str(path).removeprefix(str(self.store.out))}?v={mtime}"
 
-    def candidate(self, voice: str, c: dict) -> dict:
+    def candidate(self, store: Store, voice: str, c: dict) -> dict:
         """A candidate as the page shows it, with its accent preview when it has one."""
         preview = c["preview"]
         name = Queue.preview(voice, c["n"])
         return {
             "n": c["n"], "url": self.url(c["wav"], c["mtime"]), "transcript": c["transcript"],
-            "overrides": self.store.overridden_by(voice, c["n"]),
-            "key": self.store.candidate_key(voice, c["n"]), "tempo": self.store.candidate_tempo(voice, c) or 1,
+            "overrides": store.overridden_by(voice, c["n"]),
+            "key": store.candidate_key(voice, c["n"]), "tempo": store.candidate_tempo(voice, c) or 1,
             "preview": {"url": self.url(preview["wav"], preview["mtime"]), "text": preview["text"],
                         "direction": preview["direction"], "cut_off": preview.get("finish_reason") == TRUNCATED}
             if preview else None,
             # One try each: a failure is shown with its reason, not tried again.
-            "preview_error": self.store.queue.refusal(name),
+            "preview_error": store.queue.refusal(name),
         }
 
     def snapshot(self) -> dict:
-        plan = self.store.plan()
-        chosen = read_json(self.store.out / "chosen.json")
+        # The page waits for this after every click, so everything is read once.
+        store = self.store.reading()
+        plan = store.plan()
+        flags = store.queue.states()
+        chosen = store.read("chosen.json")
         voices = []
         for voice in sorted(plan.voices):
-            reference = self.store.reference(voice)
+            reference = store.reference(voice)
             parts = plan.voices[voice]
             voices.append({
                 "voice": voice, "profile": parts["profile"], "ancestry": parts["ancestry"], "sex": parts["sex"],
-                "description": self.store.description(voice),
+                "description": store.description(voice),
                 "cast": reference is not None,
                 "in_game": plan.voices[voice].get("reference") is not None,
                 "chosen": chosen.get(voice),
-                "override": {"voice": o["source"], "n": o["n"]} if (o := self.store.override(voice)) else None,
-                "flag": self.store.queue.state(Queue.cast(voice)),
-                "refusal": self.store.queue.refusal(Queue.cast(voice)),
+                "override": {"voice": o["source"], "n": o["n"]} if (o := store.override(voice)) else None,
+                "flag": flags.get(Queue.cast(voice)),
+                "refusal": store.queue.refusal(Queue.cast(voice)),
                 "previewed": bool(parts.get("casting_transcript") and parts.get("accent_direction")),
-                "candidates": [self.candidate(voice, c) for c in self.store.candidates(voice)],
+                "candidates": [self.candidate(store, voice, c) for c in store.candidates(voice)],
             })
         clips = []
-        # Read once: per clip it would be a file read or a directory glob for each of
-        # thousands of clips.
-        directions = read_json(self.store.out / "directions.json")
-        flags = self.store.queue.states()
-        tempos = read_json(self.store.out / "tempos.json")
-        voice_tempo = functools.cache(self.store.voice_tempo)
+        directions = store.read("directions.json")
+        tempos = store.read("tempos.json")
         for clip in sorted(plan.clips.values(), key=lambda c: c.order):
-            take = self.store.take(clip.key)
+            take = store.take(clip.key)
             clips.append({
                 "key": clip.key, "voice": clip.voice, "line_id": clip.line_id, "text": clip.text, "scope": clip.scope,
-                "roles": clip.roles, "state": (state := self.store.state(clip, flags)), "direction": directions.get(clip.key, ""),
-                "refusal": self.store.queue.refusal(Queue.take(clip.key)) if state == "refused" else "",
+                "roles": clip.roles, "state": (state := store.state(clip, flags)), "direction": directions.get(clip.key, ""),
+                "refusal": store.queue.refusal(Queue.take(clip.key)) if state == "refused" else "",
                 "url": self.url(take["wav"], take["mtime"]) if take else None,
-                "tempo": (tempos.get(clip.key) or voice_tempo(clip.voice) or tempo(take["wav"], clip.text)) if take else 1,
+                "tempo": (tempos.get(clip.key) or store.voice_tempo(clip.voice) or tempo(take["wav"], clip.text)) if take else 1,
                 "cut_off": bool(take and take.get("finish_reason") == TRUNCATED),
             })
         recorder = self.recorder.status if self.recorder else \
