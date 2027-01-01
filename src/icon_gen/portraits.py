@@ -308,12 +308,13 @@ def load_npcs(repo: Path) -> dict[str, Ability]:
 
 
 def _monsters(repo: Path) -> dict[str, tuple[str, dict]]:
-    """Every monster record, with the environment its file is named for (`plains`)."""
+    """Every monster record, with its home environment: the first its `spawn_terrain` lists
+    (`plains`), or `unbound` for one the terrain spawner never places."""
     found = {}
     for path in sorted(p for d in data_dirs(repo) for p in (d / "monsters").rglob("*.monsters.json")):
-        environment = path.name.split(".", 1)[0]
         for key, record in json.loads(path.read_text()).items():
-            found[key] = (environment, record)
+            environments = (record.get("spawn_terrain") or {}).get("environments") or ["unbound"]
+            found[key] = (environments[0], record)
     return found
 
 
