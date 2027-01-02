@@ -55,3 +55,4 @@ tools/
 
 # bevy-rpg content descriptions (private game content; keep out of this public repo)
 src/icon_gen/concepts*.json
+src/icon_gen/additions-*.json
